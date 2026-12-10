@@ -25,7 +25,7 @@ export const requireCoreTeamRole = async (req: Request, res: Response, next: Nex
         }
 
         // Find current AY
-        const [currentAy] = await db.select().top(1).from(academicYears).where(eq(academicYears.isCurrent, true));
+        const [currentAy] = await db.select().from(academicYears).where(eq(academicYears.isCurrent, true)).limit(1);
         if (!currentAy) {
             throw new UnauthorizedError('No active academic year found');
         }
@@ -38,12 +38,13 @@ export const requireCoreTeamRole = async (req: Request, res: Response, next: Nex
             roleName: coreTeamRoles.name,
             category: coreTeamRoles.category,
         })
-        .top(1).from(coreTeamAssignments)
+        .from(coreTeamAssignments)
         .innerJoin(coreTeamRoles, eq(coreTeamAssignments.coreTeamRoleId, coreTeamRoles.id))
         .where(and(
             eq(coreTeamAssignments.volunteerId, authReq.user.id),
             eq(coreTeamAssignments.academicYearId, currentAy.id)
-        ));
+        ))
+        .limit(1);
 
         if (!assignment) {
             throw new UnauthorizedError('Access denied. You are not assigned to the core team for the current academic year.');

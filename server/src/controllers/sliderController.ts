@@ -47,14 +47,14 @@ export const addSliderImage = async (req: Request, res: Response) => {
         const approvedById = user.isSuperadmin ? getAdminId(authReq) : null;
         const approvedAt = user.isSuperadmin ? new Date() : null;
 
-        const [newImage] = await db.insert(homeSliderImages).output().values({
+        const [newImage] = await db.insert(homeSliderImages).values({
             url,
             description,
             eventId: eventId || null,
             approvalStatus,
             approvedById,
             approvedAt
-        });
+        }).returning();
 
         created(res, newImage, 'Slider image added successfully.');
     } catch (e) {
@@ -83,7 +83,7 @@ export const updateSliderImage = async (req: Request, res: Response) => {
             updateData.approvedAt = approvalStatus === 'approved' ? new Date() : null;
         }
 
-        const [updated] = await db.update(homeSliderImages).set(updateData).where(eq(homeSliderImages.id, id)).output();
+        const [updated] = await db.update(homeSliderImages).set(updateData).where(eq(homeSliderImages.id, id)).returning();
         if (!updated) throw new NotFoundError('Slider image not found.');
 
         ok(res, updated, 'Updated successfully.');
@@ -95,7 +95,7 @@ export const updateSliderImage = async (req: Request, res: Response) => {
 export const deleteSliderImage = async (req: Request, res: Response) => {
     try {
         const id = positiveIntParam.parse(req.params.id);
-        const [deleted] = await db.delete(homeSliderImages).where(eq(homeSliderImages.id, id)).output();
+        const [deleted] = await db.delete(homeSliderImages).where(eq(homeSliderImages.id, id)).returning();
         if (!deleted) throw new NotFoundError('Slider image not found.');
         noContent(res);
     } catch (e) {

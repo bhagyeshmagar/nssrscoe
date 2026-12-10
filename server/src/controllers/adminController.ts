@@ -8,12 +8,20 @@ import { ConflictError, NotFoundError, ValidationError } from '../lib/errors';
 import { positiveIntParam } from '../lib/schemas';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
+import { acquireAdvisoryLock } from '../db/pgErrors';
 
 const MIN_PASSWORD_LENGTH = 8;
 
 const updateMeSchema = z.object({
     username: z.string().trim().min(1, 'Username is required.'),
-    password: z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`).optional(),
+    password: z
+        .string()
+        .optional()
+        .transform((val) => (val === '' ? undefined : val))
+        .refine(
+            (val) => val === undefined || val.length >= MIN_PASSWORD_LENGTH,
+            { message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` }
+        ),
 });
 
 export const getAdmins = async (req: Request, res: Response) => {
@@ -36,7 +44,7 @@ export const getMe = async (req: AuthRequest, res: Response) => {
             username: admins.username,
             isSuperadmin: admins.isSuperadmin,
             createdAt: admins.createdAt,
-        }).top(1).from(admins).where(eq(admins.id, adminId));
+        }).from(admins).where(eq(admins.id, adminId)).limit(1);
 
         if (!admin) throw new NotFoundError('Admin not found.');
         ok(res, admin);
@@ -53,13 +61,12 @@ export const updateMe = async (req: AuthRequest, res: Response) => {
         // Enforce username uniqueness
         const [dup] = await db
             .select({ id: admins.id })
-            .top(1).from(admins)
-            .where(eq(admins.username, cleanUsername));
+            .from(admins)
+            .where(eq(admins.username, cleanUsername))
+            .limit(1);
         if (dup && dup.id !== adminId) {
             throw new ConflictError(`Username "${cleanUsername}" is already taken.`);
         }
-
-
 
         const updateData: Partial<typeof admins.$inferInsert> = { username: cleanUsername };
         if (password) {
@@ -68,7 +75,12 @@ export const updateMe = async (req: AuthRequest, res: Response) => {
 
         const [updatedAdmin] = await db.update(admins).set(updateData)
             .where(eq(admins.id, adminId))
-            .output();
+            .returning({
+                id: admins.id,
+                username: admins.username,
+                isSuperadmin: admins.isSuperadmin,
+                createdAt: admins.createdAt,
+            });
 
         ok(res, updatedAdmin, 'Profile updated.');
     } catch (err) { handleError(res, err); }
@@ -86,16 +98,16 @@ export const createAdmin = async (req: Request, res: Response) => {
         }
 
         // Username uniqueness check
-        const [dup] = await db.select({ id: admins.id }).top(1).from(admins).where(eq(admins.username, username.trim()));
+        const [dup] = await db.select({ id: admins.id }).from(admins).where(eq(admins.username, username.trim())).limit(1);
         if (dup) throw new ConflictError(`Username "${username.trim()}" is already taken.`);
 
         const passwordHash = await bcrypt.hash(password, 12);
 
-        const [newAdmin] = await db.insert(admins).output().values({
+        const [newAdmin] = await db.insert(admins).values({
             username: username.trim(),
             passwordHash,
             isSuperadmin: !!isSuperadmin,
-        });
+        }).returning();
 
         created(res, { id: newAdmin.id, username: newAdmin.username, isSuperadmin: newAdmin.isSuperadmin, createdAt: newAdmin.createdAt }, 'Admin created successfully.');
     } catch (err) { handleError(res, err); }
@@ -122,8 +134,9 @@ export const updateAdmin = async (req: AuthRequest, res: Response) => {
                 throw new ValidationError('Username cannot be empty.');
             }
             // Uniqueness check across other admins
-            const [dup] = await db.select({ id: admins.id }).top(1).from(admins)
-                .where(eq(admins.username, username.trim()));
+            const [dup] = await db.select({ id: admins.id }).from(admins)
+                .where(eq(admins.username, username.trim()))
+                .limit(1);
             if (dup && dup.id !== adminId) {
                 throw new ConflictError(`Username "${username.trim()}" is already taken.`);
             }
@@ -131,10 +144,10 @@ export const updateAdmin = async (req: AuthRequest, res: Response) => {
 
         const updatedAdmin = await db.transaction(async (tx) => {
             if (isSuperadmin === false) {
-                const [adminToUpdate] = await tx.select().top(1).from(admins).where(eq(admins.id, adminId));
+                const [adminToUpdate] = await tx.select().from(admins).where(eq(admins.id, adminId)).limit(1);
                 if (!adminToUpdate) throw new NotFoundError('Admin not found.');
                 if (adminToUpdate.isSuperadmin) {
-                    await tx.execute(sql`EXEC sp_getapplock @Resource = 'ADMIN_SUPERADMIN_COUNT', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 5000`);
+                    await acquireAdvisoryLock(tx, 'ADMIN_SUPERADMIN_COUNT');
                     const superadmins = await tx.select().from(admins).where(eq(admins.isSuperadmin, true));
                     if (superadmins.length <= 1) {
                         throw new ValidationError('Cannot demote the last superadmin account.');
@@ -149,7 +162,12 @@ export const updateAdmin = async (req: AuthRequest, res: Response) => {
 
             const [updated] = await tx.update(admins).set(updateData)
                 .where(eq(admins.id, adminId))
-                .output();
+                .returning({
+                    id: admins.id,
+                    username: admins.username,
+                    isSuperadmin: admins.isSuperadmin,
+                    createdAt: admins.createdAt,
+                });
             return updated;
         });
         ok(res, updatedAdmin, 'Admin updated.');
@@ -166,10 +184,10 @@ export const deleteAdmin = async (req: AuthRequest, res: Response) => {
         }
 
         await db.transaction(async (tx) => {
-            const [adminToDelete] = await tx.select().top(1).from(admins).where(eq(admins.id, adminId));
+            const [adminToDelete] = await tx.select().from(admins).where(eq(admins.id, adminId)).limit(1);
             if (!adminToDelete) throw new NotFoundError('Admin not found.');
             if (adminToDelete.isSuperadmin) {
-                await tx.execute(sql`EXEC sp_getapplock @Resource = 'ADMIN_SUPERADMIN_COUNT', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 5000`);
+                await acquireAdvisoryLock(tx, 'ADMIN_SUPERADMIN_COUNT');
                 const superadmins = await tx.select().from(admins).where(eq(admins.isSuperadmin, true));
                 if (superadmins.length <= 1) {
                     throw new ValidationError('Cannot delete the last superadmin account.');

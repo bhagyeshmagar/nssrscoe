@@ -11,9 +11,9 @@ import { asyncHandler } from '../lib/asyncHandler';
 
 export const getPendingApprovals = asyncHandler(async (req: Request, res: Response) => {
     const [pendingEvents, pendingSliders, pendingIdeas, pendingGallery, pendingRegistrations] = await Promise.all([
-        db.select().top(100).from(events).where(eq(events.approvalStatus, 'pending')).orderBy(desc(events.createdAt)),
-        db.select().top(100).from(homeSliderImages).where(eq(homeSliderImages.approvalStatus, 'pending')).orderBy(desc(homeSliderImages.createdAt)),
-        db.select().top(100).from(innovativeIdeas).where(
+        db.select().from(events).where(eq(events.approvalStatus, 'pending')).orderBy(desc(events.createdAt)).limit(100),
+        db.select().from(homeSliderImages).where(eq(homeSliderImages.approvalStatus, 'pending')).orderBy(desc(homeSliderImages.createdAt)).limit(100),
+        db.select().from(innovativeIdeas).where(
             and(
                 isNull(innovativeIdeas.deletedAt),
                 or(
@@ -22,9 +22,9 @@ export const getPendingApprovals = asyncHandler(async (req: Request, res: Respon
                     isNotNull(innovativeIdeas.pendingUpdateData)
                 )
             )
-        ).orderBy(desc(innovativeIdeas.createdAt)),
-        db.select().top(100).from(gallery).where(eq(gallery.status, 'pending')).orderBy(desc(gallery.createdAt)),
-        db.select().top(100).from(eventRegistrations).where(eq(eventRegistrations.status, 'pending')).orderBy(desc(eventRegistrations.createdAt)),
+        ).orderBy(desc(innovativeIdeas.createdAt)).limit(100),
+        db.select().from(gallery).where(eq(gallery.status, 'pending')).orderBy(desc(gallery.createdAt)).limit(100),
+        db.select().from(eventRegistrations).where(eq(eventRegistrations.status, 'pending')).orderBy(desc(eventRegistrations.createdAt)).limit(100),
     ]);
 
     ok(res, {
@@ -45,7 +45,7 @@ export const approveEvent = asyncHandler(async (req: Request, res: Response) => 
         approvalStatus: 'approved',
         approvedById: adminId,
         approvedAt: new Date()
-    }).where(and(eq(events.id, id), eq(events.approvalStatus, 'pending'))).output();
+    }).where(and(eq(events.id, id), eq(events.approvalStatus, 'pending'))).returning();
 
     if (!updated) throw new AppError('Event not found or already reviewed', 409, 'CONFLICT');
 
@@ -60,7 +60,7 @@ export const rejectEvent = asyncHandler(async (req: Request, res: Response) => {
         approvalStatus: 'rejected',
         approvedById: null,
         approvedAt: null
-    }).where(and(eq(events.id, id), eq(events.approvalStatus, 'pending'))).output();
+    }).where(and(eq(events.id, id), eq(events.approvalStatus, 'pending'))).returning();
 
     if (!updated) throw new AppError('Event not found or already reviewed', 409, 'CONFLICT');
 
@@ -75,7 +75,7 @@ export const approveSlider = asyncHandler(async (req: Request, res: Response) =>
         approvalStatus: 'approved',
         approvedById: adminId,
         approvedAt: new Date()
-    }).where(and(eq(homeSliderImages.id, id), eq(homeSliderImages.approvalStatus, 'pending'))).output();
+    }).where(and(eq(homeSliderImages.id, id), eq(homeSliderImages.approvalStatus, 'pending'))).returning();
 
     if (!updated) throw new AppError('Slider image not found or already reviewed', 409, 'CONFLICT');
 
@@ -90,7 +90,7 @@ export const rejectSlider = asyncHandler(async (req: Request, res: Response) => 
         approvalStatus: 'rejected',
         approvedById: null,
         approvedAt: null
-    }).where(and(eq(homeSliderImages.id, id), eq(homeSliderImages.approvalStatus, 'pending'))).output();
+    }).where(and(eq(homeSliderImages.id, id), eq(homeSliderImages.approvalStatus, 'pending'))).returning();
 
     if (!updated) throw new AppError('Slider image not found or already reviewed', 409, 'CONFLICT');
 
@@ -190,7 +190,7 @@ export const approveGallery = asyncHandler(async (req: Request, res: Response) =
     const [updated] = await db.update(gallery).set({
         status: 'approved',
         reviewedById: adminId
-    }).where(and(eq(gallery.id, id), eq(gallery.status, 'pending'))).output();
+    }).where(and(eq(gallery.id, id), eq(gallery.status, 'pending'))).returning();
 
     if (!updated) throw new AppError('Gallery item not found or already reviewed', 409, 'CONFLICT');
 
@@ -204,7 +204,7 @@ export const rejectGallery = asyncHandler(async (req: Request, res: Response) =>
     const [updated] = await db.update(gallery).set({
         status: 'rejected',
         reviewedById: adminId
-    }).where(and(eq(gallery.id, id), eq(gallery.status, 'pending'))).output();
+    }).where(and(eq(gallery.id, id), eq(gallery.status, 'pending'))).returning();
 
     if (!updated) throw new AppError('Gallery item not found or already reviewed', 409, 'CONFLICT');
 

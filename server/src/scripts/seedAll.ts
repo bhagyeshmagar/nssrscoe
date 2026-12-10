@@ -1,17 +1,17 @@
 /**
- * Comprehensive Seed Script
- * Seeds: superadmin, site settings, core team roles
- * Run with: npx tsx src/scripts/seedAll.ts
+ * Comprehensive PostgreSQL Seed Script (idempotent)
+ * Seeds: default admins, core team roles, site settings, and initial active academic year
+ * Run with: npm run db:seed --workspace=server
  */
 import 'dotenv/config';
-import { db } from '../db';
-import { admins, siteSettings, coreTeamRoles } from '../db/schema';
+import { db, closeDbPool } from '../db';
+import { admins, siteSettings, coreTeamRoles, academicYears } from '../db/schema';
 import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 
 async function main() {
-    console.log('🌱 Starting comprehensive seed...\n');
-    
+    console.log('🌱 Starting comprehensive PostgreSQL seed...\n');
+
     const defaultPassword = process.env.DEFAULT_SEED_PASSWORD || 'changeme';
 
     try {
@@ -27,9 +27,9 @@ async function main() {
             for (const a of adminEntries) {
                 const existingAdmin = await tx
                     .select({ id: admins.id })
-                    .top(1)
                     .from(admins)
-                    .where(eq(admins.username, a.username));
+                    .where(eq(admins.username, a.username))
+                    .limit(1);
 
                 if (existingAdmin.length === 0) {
                     const passwordHash = await bcrypt.hash(a.password, 10);
@@ -73,15 +73,15 @@ async function main() {
                 { name: 'PR Team Lead', code: 'portfolio_lead_pr', roleType: 'student', category: 'Portfolio Leads', isUniquePerAy: true, displayOrder: 36 },
                 { name: 'Hospitality Team Lead', code: 'portfolio_lead_hospitality', roleType: 'student', category: 'Portfolio Leads', isUniquePerAy: true, displayOrder: 37 },
                 { name: 'Decoration Team Lead', code: 'portfolio_lead_decoration', roleType: 'student', category: 'Portfolio Leads', isUniquePerAy: true, displayOrder: 38 },
-                { name: 'Portfolio Lead - Website', code: 'portfolio_lead_website', roleType: 'student', isUniquePerAy: true, displayOrder: 39 },
+                { name: 'Portfolio Lead - Website', code: 'portfolio_lead_website', roleType: 'student', category: 'Portfolio Leads', isUniquePerAy: true, displayOrder: 39 },
             ];
 
             for (const role of roles) {
                 const existingRole = await tx
                     .select({ id: coreTeamRoles.id })
-                    .top(1)
                     .from(coreTeamRoles)
-                    .where(eq(coreTeamRoles.code, role.code));
+                    .where(eq(coreTeamRoles.code, role.code))
+                    .limit(1);
 
                 if (existingRole.length === 0) {
                     await tx.insert(coreTeamRoles).values(role);
@@ -110,9 +110,9 @@ async function main() {
             for (const setting of settings) {
                 const existingSetting = await tx
                     .select({ key: siteSettings.key })
-                    .top(1)
                     .from(siteSettings)
-                    .where(eq(siteSettings.key, setting.key));
+                    .where(eq(siteSettings.key, setting.key))
+                    .limit(1);
 
                 if (existingSetting.length === 0) {
                     await tx.insert(siteSettings).values(setting);
@@ -121,12 +121,32 @@ async function main() {
                     console.log(`  - Setting: ${setting.key} already exists, skipping`);
                 }
             }
+
+            // ── 4. Initial Active Academic Year (only if none exist) ──────────────────
+            console.log('\n── Checking academic years...');
+            const existingAYs = await tx.select({ id: academicYears.id }).from(academicYears).limit(1);
+            if (existingAYs.length === 0) {
+                await tx.insert(academicYears).values({
+                    label: '2025-26',
+                    startDate: new Date('2025-06-01'),
+                    endDate: new Date('2026-05-31'),
+                    volunteerCap: 100,
+                    isCurrent: true,
+                    isLocked: false,
+                    isArchived: false,
+                });
+                console.log('  ✓ Academic Year: 2025-26 (active)');
+            } else {
+                console.log('  - Academic years already present, skipping');
+            }
         });
 
         console.log('\n✅ Seed complete!');
+        await closeDbPool();
         process.exit(0);
     } catch (e) {
         console.error('❌ Seed failed:', e);
+        await closeDbPool();
         process.exit(1);
     }
 }

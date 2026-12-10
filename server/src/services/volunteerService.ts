@@ -1,4 +1,4 @@
-import { eq, and, count, ne, sql, like, or, inArray } from 'drizzle-orm';
+import { eq, and, count, ne, sql, ilike, or, inArray } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from '../db';
@@ -24,6 +24,7 @@ import {
 } from '../lib/errors';
 import { logAudit, auditVolunteerCreate } from './auditService';
 import { sendVolunteerWelcomeEmail, sendVolunteerBackupEmail, sendVolunteerRegularEmail } from './emailService';
+import { acquireAdvisoryLock, isPgUniqueViolation } from '../db/pgErrors';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -92,9 +93,9 @@ const generateSecurePassword = (length = 12) => {
 const requireUnlockedAY = async (ayId: number) => {
     const [ay] = await db
         .select()
-        .top(1).from(academicYears)
+        .from(academicYears)
         .where(eq(academicYears.id, ayId))
-        ;
+        .limit(1);
     if (!ay) throw new NotFoundError(`Academic year ${ayId} not found.`);
     if (ay.isLocked) throw new AYLockedError(ay.label);
     return ay;
@@ -116,7 +117,9 @@ const findVolunteer = async (id: number) => {
             createdAt: volunteers.createdAt,
             updatedAt: volunteers.updatedAt,
         })
-        .top(1).from(volunteers).where(eq(volunteers.id, id));
+        .from(volunteers)
+        .where(eq(volunteers.id, id))
+        .limit(1);
     if (!v) throw new NotFoundError(`Volunteer ${id} not found.`);
     return v;
 };
@@ -125,7 +128,7 @@ const findVolunteer = async (id: number) => {
 
 export const listVolunteersForAY = async (ayId: number, filters: ListVolunteerFilters = {}) => {
     // Verify AY exists
-    const [ay] = await db.select({ id: academicYears.id }).top(1).from(academicYears).where(eq(academicYears.id, ayId));
+    const [ay] = await db.select({ id: academicYears.id }).from(academicYears).where(eq(academicYears.id, ayId)).limit(1);
     if (!ay) throw new NotFoundError(`Academic year ${ayId} not found.`);
 
     const conditions = [eq(volunteers.academicYearId, ayId)];
@@ -146,9 +149,9 @@ export const listVolunteersForAY = async (ayId: number, filters: ListVolunteerFi
     if (filters.search) {
         const q = `%${filters.search}%`;
         const searchCondition = or(
-            like(volunteers.name, q),
-            like(volunteers.email, q),
-            like(volunteerProfiles.prnNo, q)
+            ilike(volunteers.name, q),
+            ilike(volunteers.email, q),
+            ilike(volunteerProfiles.prnNo, q)
         );
         if (searchCondition) conditions.push(searchCondition);
     }
@@ -195,8 +198,8 @@ export const listVolunteersForAY = async (ayId: number, filters: ListVolunteerFi
         .leftJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
         .where(and(...conditions))
         .orderBy(...orderClause)
-        .offset((page - 1) * limit)
-        .fetch(limit);
+        .limit(limit)
+        .offset((page - 1) * limit);
 
     const [[totalRow], rows] = await Promise.all([countQuery, rowsQuery]);
         
@@ -236,16 +239,16 @@ export const getVolunteerById = async (id: number) => {
                 WHERE ${attendanceRecords.volunteerId} = ${volunteers.id}
                   AND ${attendanceRecords.status} = 'present'
             )`.as('events_attended_count'),
-            isCoreTeam: sql<boolean>`CAST(CASE WHEN EXISTS (
+            isCoreTeam: sql<boolean>`EXISTS (
                 SELECT 1
                 FROM ${coreTeamAssignments}
-                WHERE core_team_assignments.volunteer_id = volunteers.id
-            ) THEN 1 ELSE 0 END AS BIT)`.as('is_core_team'),
+                WHERE ${coreTeamAssignments.volunteerId} = ${volunteers.id}
+            )`.as('is_core_team'),
         })
-        .top(1).from(volunteers)
+        .from(volunteers)
         .leftJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
         .where(eq(volunteers.id, id))
-        ;
+        .limit(1);
     if (!row) throw new NotFoundError(`Volunteer ${id} not found.`);
     // profile is already at the top level — no spread needed, no passwordHash possible
     return row;
@@ -303,7 +306,7 @@ export const createVolunteer = async (
     const newVol = await db.transaction(async (tx) => {
         // Enforce cap: 100 regular volunteers per AY
         if (status === 'regular') {
-            await tx.execute(sql`EXEC sp_getapplock @Resource=${'AY_CAP_' + ayId}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000`);
+            await acquireAdvisoryLock(tx, `AY_CAP_${ayId}`);
             const [row] = await tx.select({ n: count() }).from(volunteers).where(and(eq(volunteers.academicYearId, ayId), eq(volunteers.status, 'regular')));
             if (Number(row.n) >= ay.volunteerCap) {
                 throw new VolunteerCapExceededError(ay.volunteerCap);
@@ -311,7 +314,7 @@ export const createVolunteer = async (
         }
 
         try {
-            const [inserted] = await tx.insert(volunteers).output().values({
+            const [inserted] = await tx.insert(volunteers).values({
                 academicYearId: ayId,
                 name: input.name.trim(),
                 email: input.email.toLowerCase().trim(),
@@ -320,7 +323,7 @@ export const createVolunteer = async (
                 status,
                 isActive: true,
                 createdById: adminId,
-            });
+            }).returning();
 
             // Create empty profile
             await tx.insert(volunteerProfiles).values({ volunteerId: inserted.id });
@@ -329,7 +332,7 @@ export const createVolunteer = async (
 
             return inserted;
         } catch (err: any) {
-            if (err?.number === 2627 || err?.number === 2601) {
+            if (isPgUniqueViolation(err)) {
                 throw new ConflictError(`Email "${input.email}" is already registered.`);
             }
             throw err;
@@ -363,13 +366,14 @@ export const updateVolunteer = async (id: number, input: UpdateVolunteerInput, a
                     ...(input.department && { department: input.department }),
                     updatedAt: new Date(),
                 })
-                .where(eq(volunteers.id, id)).output();
+                .where(eq(volunteers.id, id))
+                .returning();
 
             await logAudit({ action: 'volunteer.update', entityType: 'volunteer', entityId: id, performedById: adminId, academicYearId: vol.academicYearId, details: { ...input } }, tx);
             return updated;
         });
     } catch (err: any) {
-        if (err?.number === 2627 || err?.number === 2601) {
+        if (isPgUniqueViolation(err)) {
             throw new ConflictError(`Email "${input.email}" is already registered.`);
         }
         throw err;
@@ -418,7 +422,7 @@ export const updateVolunteerProfile = async (volunteerId: number, profileData: R
             .update(volunteerProfiles)
             .set(profileUpdate)
             .where(eq(volunteerProfiles.volunteerId, volunteerId))
-            .output();
+            .returning();
             
         let finalProfile;
         if (updated) {
@@ -426,7 +430,8 @@ export const updateVolunteerProfile = async (volunteerId: number, profileData: R
         } else {
             const [newProfile] = await tx
                 .insert(volunteerProfiles)
-                .output().values({ volunteerId, ...profileUpdate });
+                .values({ volunteerId, ...profileUpdate })
+                .returning();
             finalProfile = { ...newProfile, department: profileData.department };
         }
 
@@ -459,7 +464,7 @@ export const changeVolunteerStatus = async (
 
     const updated = await db.transaction(async (tx) => {
         if (newStatus === 'regular') {
-            await tx.execute(sql`EXEC sp_getapplock @Resource=${'AY_CAP_' + vol.academicYearId}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000`);
+            await acquireAdvisoryLock(tx, `AY_CAP_${vol.academicYearId}`);
             const [row] = await tx.select({ n: count() }).from(volunteers).where(and(eq(volunteers.academicYearId, vol.academicYearId), eq(volunteers.status, 'regular')));
             if (Number(row.n) >= ay.volunteerCap) {
                 throw new VolunteerCapExceededError(ay.volunteerCap);
@@ -470,7 +475,7 @@ export const changeVolunteerStatus = async (
             .update(volunteers)
             .set({ status: newStatus, updatedAt: new Date() })
             .where(eq(volunteers.id, id))
-            .output();
+            .returning();
             
         await logAudit({ action: 'volunteer.status_change', entityType: 'volunteer', entityId: id, performedById: adminId, academicYearId: vol.academicYearId, details: { from: vol.status, to: newStatus } }, tx);
         
@@ -504,7 +509,7 @@ export const toggleVolunteerActive = async (id: number, adminId: number) => {
             .update(volunteers)
             .set({ isActive: !vol.isActive, updatedAt: new Date() })
             .where(eq(volunteers.id, id))
-            .output();
+            .returning();
 
         await logAudit({ action: 'volunteer.toggle_active', entityType: 'volunteer', entityId: id, performedById: adminId, academicYearId: vol.academicYearId, details: { isActive: updated.isActive } }, tx);
 
@@ -517,7 +522,7 @@ export const deleteVolunteer = async (id: number, adminId: number, passwordStr?:
     await requireUnlockedAY(vol.academicYearId);
 
     // Verify admin is superadmin and password is correct
-    const [admin] = await db.select().top(1).from(admins).where(eq(admins.id, adminId));
+    const [admin] = await db.select().from(admins).where(eq(admins.id, adminId)).limit(1);
     if (!admin) throw new NotFoundError('Admin not found.');
     if (!admin.isSuperadmin) {
         throw new ForbiddenError('Only superadmins can permanently delete volunteers.');
@@ -531,9 +536,7 @@ export const deleteVolunteer = async (id: number, adminId: number, passwordStr?:
     }
 
     return await db.transaction(async (tx) => {
-        // Since we are doing a hard delete, we delete from volunteer_profiles first (cascade should handle it, but just to be safe if cascade isn't set up on all related tables).
-        // Actually, let's just delete the volunteer, and foreign keys with ON DELETE CASCADE will handle it, or we manually delete if needed.
-        // Wait, schema.ts says volunteerId on volunteerProfiles has onDelete: 'cascade'.
+        await tx.delete(volunteerProfiles).where(eq(volunteerProfiles.volunteerId, id));
         await tx.delete(volunteers).where(eq(volunteers.id, id));
 
         await logAudit({ action: 'volunteer.hard_delete', entityType: 'volunteer', entityId: id, performedById: adminId, academicYearId: vol.academicYearId }, tx);
@@ -549,7 +552,7 @@ export const approveVolunteerExperience = async (volunteerId: number, adminId: n
             .update(volunteerProfiles)
             .set({ isExperienceApproved: true, updatedAt: new Date() })
             .where(eq(volunteerProfiles.volunteerId, volunteerId))
-            .output();
+            .returning();
             
         await logAudit({ 
             action: 'volunteer.approve_experience', 
@@ -587,7 +590,7 @@ export const importVolunteersFromAY = async (input: ImportVolunteerInput, adminI
 
     await db.transaction(async (tx) => {
         if (defaultStatus === 'regular') {
-            await tx.execute(sql`EXEC sp_getapplock @Resource=${'AY_CAP_' + input.targetAyId}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000`);
+            await acquireAdvisoryLock(tx, `AY_CAP_${input.targetAyId}`);
         }
         
         let currentCap = 0;
@@ -647,7 +650,7 @@ export const importVolunteersFromAY = async (input: ImportVolunteerInput, adminI
                 };
             }));
 
-            const insertedVols = await tx.insert(volunteers).output().values(volsToInsert);
+            const insertedVols = await tx.insert(volunteers).values(volsToInsert).returning();
             
             // Map inserted volunteers by email to attach profiles correctly
             const insertedMap = new Map(insertedVols.map((v: any) => [v.email, v.id]));
@@ -689,7 +692,9 @@ export const changePassword = async (volunteerId: number, currentPassword: strin
     // Fetch only the columns needed for verification — never expose passwordHash in a return value
     const [vol] = await db
         .select({ id: volunteers.id, passwordHash: volunteers.passwordHash })
-        .top(1).from(volunteers).where(eq(volunteers.id, volunteerId));
+        .from(volunteers)
+        .where(eq(volunteers.id, volunteerId))
+        .limit(1);
     if (!vol) throw new NotFoundError('Volunteer not found.');
 
     const valid = await bcrypt.compare(currentPassword, vol.passwordHash);

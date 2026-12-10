@@ -46,9 +46,9 @@ describe('Gallery API Integration Tests', () => {
         it('should create a gallery item as admin', async () => {
             const newItem = { title: 'New Photo', url: '/uploads/new.jpg', type: 'image', description: 'New' };
             
-            const mockValues = vi.fn().mockResolvedValue([{ id: 2, ...newItem }]);
-            const mockOutput = vi.fn().mockReturnValue({ values: mockValues });
-            (db.insert as any) = vi.fn().mockReturnValue({ values: mockValues, output: mockOutput });
+            const mockReturning = vi.fn().mockResolvedValue([{ id: 2, ...newItem }]);
+            const mockValues = vi.fn().mockReturnValue({ returning: mockReturning });
+            (db.insert as any) = vi.fn().mockReturnValue({ values: mockValues });
 
             const res = await request(app)
                 .post('/api/gallery')
@@ -63,10 +63,10 @@ describe('Gallery API Integration Tests', () => {
 
     describe('DELETE /api/gallery/:id', () => {
         it('should delete a gallery item as admin', async () => {
-            const mockWhere = vi.fn().mockResolvedValue([{ submittedById: 1 }]);
+            const mockLimit = vi.fn().mockResolvedValue([{ submittedById: 1 }]);
+            const mockWhere = vi.fn().mockReturnValue({ limit: mockLimit });
             const mockFrom = vi.fn().mockReturnValue({ where: mockWhere });
-            const mockTop = vi.fn().mockReturnValue({ from: mockFrom });
-            const mockSelect = vi.fn().mockReturnValue({ top: mockTop });
+            const mockSelect = vi.fn().mockReturnValue({ from: mockFrom });
             (db.select as any) = mockSelect;
             
             // Mock delete

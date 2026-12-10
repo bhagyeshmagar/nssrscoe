@@ -14,14 +14,14 @@ export interface CreateNotificationInput {
 }
 
 export const createNotification = async (input: CreateNotificationInput) => {
-    const [notification] = await db.insert(notifications).output().values({
+    const [notification] = await db.insert(notifications).values({
         volunteerId: input.volunteerId,
         type: input.type,
         title: input.title,
         body: input.body,
         referenceType: input.referenceType,
         referenceId: input.referenceId,
-    });
+    }).returning();
     
     // Emit via WebSocket
     emitToVolunteer(input.volunteerId, 'new_notification', notification);
@@ -31,7 +31,7 @@ export const createNotification = async (input: CreateNotificationInput) => {
 
 export const createBulkNotifications = async (inputs: CreateNotificationInput[]) => {
     if (inputs.length === 0) return [];
-    const created = await db.insert(notifications).output().values(inputs);
+    const created = await db.insert(notifications).values(inputs).returning();
 
     // Defer Socket.IO emits so the bulk INSERT result is returned to the caller
     // immediately. The emits run in the next event loop iteration — this prevents
@@ -50,7 +50,8 @@ export const getMyNotifications = async (volunteerId: number, limit = 50, offset
         .from(notifications)
         .where(eq(notifications.volunteerId, volunteerId))
         .orderBy(desc(notifications.createdAt))
-        .offset(offset).fetch(limit);
+        .limit(limit)
+        .offset(offset);
 };
 
 export const getUnreadCount = async (volunteerId: number) => {
@@ -64,7 +65,7 @@ export const markAsRead = async (id: number, volunteerId: number) => {
     const [updated] = await db.update(notifications)
         .set({ isRead: true })
         .where(and(eq(notifications.id, id), eq(notifications.volunteerId, volunteerId)))
-        .output();
+        .returning();
     if (!updated) throw new NotFoundError('Notification not found');
     return updated;
 };

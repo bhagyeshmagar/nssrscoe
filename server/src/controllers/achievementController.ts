@@ -37,8 +37,8 @@ export const getPublicAchievements = async (req: Request, res: Response) => {
         query = query
             .where(and(...conditions))
             .orderBy(desc(achievements.date))
-            .offset(0)
-            .fetch(parsedLimit);
+            .limit(parsedLimit)
+            .offset(0);
 
         const rows = await query;
 

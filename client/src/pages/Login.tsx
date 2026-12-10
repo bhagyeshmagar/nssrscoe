@@ -42,7 +42,7 @@ const Login = () => {
 
             toast.success('Login successful!');
             // Redirect based on role (using window.location to force Navbar reload)
-            if (payload.role === 'admin') {
+            if (payload.role === 'admin' || payload.role === 'superadmin') {
                 window.location.assign('/admin');
             } else {
                 window.location.assign('/volunteer');

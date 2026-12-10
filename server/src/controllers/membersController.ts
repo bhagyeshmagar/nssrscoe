@@ -51,9 +51,9 @@ export const getMembers = async (req: Request, res: Response) => {
         // Find the current AY
         const [currentAY] = await db
             .select({ id: academicYears.id, label: academicYears.label })
-            .top(1).from(academicYears)
+            .from(academicYears)
             .where(eq(academicYears.isCurrent, true))
-            ;
+            .limit(1);
 
         if (!currentAY) {
             // No current AY set — return empty list rather than error
@@ -124,9 +124,9 @@ export const createMember = async (req: Request, res: Response) => {
 
         const [currentAY] = await db
             .select({ id: academicYears.id })
-            .top(1).from(academicYears)
+            .from(academicYears)
             .where(eq(academicYears.isCurrent, true))
-            ;
+            .limit(1);
 
         if (!currentAY) {
             throw new ValidationError('No active academic year is set. Create and activate an academic year first.');
@@ -136,7 +136,7 @@ export const createMember = async (req: Request, res: Response) => {
         
         // Legacy support: if 'role' is provided as string
         if (!roleId && role) {
-            const coreRole = await db.select({ id: coreTeamRoles.id }).top(1).from(coreTeamRoles).where(eq(coreTeamRoles.name, role)).then(res => res[0]);
+            const coreRole = await db.select({ id: coreTeamRoles.id }).from(coreTeamRoles).where(eq(coreTeamRoles.name, role)).limit(1).then(res => res[0]);
             if (!coreRole) {
                 throw new ValidationError(`Role "${role}" does not exist. Please provide a valid role ID or existing role name.`);
             }
@@ -145,14 +145,14 @@ export const createMember = async (req: Request, res: Response) => {
 
         if (!roleId) throw new ValidationError('Role is required');
 
-        const [newAssignment] = await db.insert(coreTeamAssignments).output().values({
+        const [newAssignment] = await db.insert(coreTeamAssignments).values({
             academicYearId: currentAY.id,
             coreTeamRoleId: roleId,
             volunteerId: volunteerId ? volunteerId : null,
             displayName: displayName ?? name ?? null,
             displayPhotoUrl: displayPhotoUrl ?? photoUrl ?? null,
             displayOrder: order ?? 0,
-        });
+        }).returning();
 
         created(res, newAssignment);
     } catch (error) {
@@ -178,7 +178,7 @@ export const updateMember = async (req: Request, res: Response) => {
         };
 
         if (role) {
-            const coreRole = await db.select({ id: coreTeamRoles.id }).top(1).from(coreTeamRoles).where(eq(coreTeamRoles.name, role)).then(res => res[0]);
+            const coreRole = await db.select({ id: coreTeamRoles.id }).from(coreTeamRoles).where(eq(coreTeamRoles.name, role)).limit(1).then(res => res[0]);
             if (!coreRole) {
                 throw new ValidationError(`Role "${role}" does not exist.`);
             }
@@ -189,7 +189,7 @@ export const updateMember = async (req: Request, res: Response) => {
             .update(coreTeamAssignments)
             .set(updateData)
             .where(eq(coreTeamAssignments.id, id))
-            .output();
+            .returning();
         ok(res, updated);
     } catch (error) {
         handleError(res, error);

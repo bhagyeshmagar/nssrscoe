@@ -46,8 +46,8 @@ export interface RegistrationWithEvent { registration: EventRegistration; event:
 
 export const authAPI = {
     login: (email: string, password: string) =>
-        api.post<{ token: string; role: 'admin' | 'volunteer'; user: { id: number; name?: string; username?: string; email?: string } }>('/auth/login', { email, password }),
-    verify: () => api.get<{ valid: boolean; role: 'admin' | 'volunteer'; user: unknown }>('/auth/verify'),
+        api.post<{ token: string; role: 'admin' | 'superadmin' | 'volunteer'; user: { id: number; name?: string; username?: string; email?: string } }>('/auth/login', { email, password }),
+    verify: () => api.get<{ valid: boolean; role: 'admin' | 'superadmin' | 'volunteer'; user: unknown }>('/auth/verify'),
 };
 
 export const eventsAPI = {

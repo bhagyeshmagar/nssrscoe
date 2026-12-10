@@ -30,18 +30,18 @@ export const createActivity = async (req: Request, res: Response) => {
     try {
         const ayId = positiveIntParam.parse(req.params.ayId);
         
-        const [ay] = await db.select({ isLocked: academicYears.isLocked }).top(1).from(academicYears).where(eq(academicYears.id, ayId));
+        const [ay] = await db.select({ isLocked: academicYears.isLocked }).from(academicYears).where(eq(academicYears.id, ayId)).limit(1);
         if (ay?.isLocked) throw new ForbiddenError('Cannot add activity to a locked academic year.');
 
         const { month, tentativeDate, activity, type } = activitySchema.parse(req.body);
         
-        const [newItem] = await db.insert(activityCalendar).output().values({
+        const [newItem] = await db.insert(activityCalendar).values({
             academicYearId: ayId,
             month,
             tentativeDate,
             activity,
             type
-        });
+        }).returning();
         
         created(res, newItem, 'Activity added to calendar.');
     } catch (err) { handleError(res, err); }
@@ -51,10 +51,10 @@ export const updateActivity = async (req: Request, res: Response) => {
     try {
         const activityId = positiveIntParam.parse(req.params.id);
         
-        const [act] = await db.select({ academicYearId: activityCalendar.academicYearId }).top(1).from(activityCalendar).where(eq(activityCalendar.id, activityId));
+        const [act] = await db.select({ academicYearId: activityCalendar.academicYearId }).from(activityCalendar).where(eq(activityCalendar.id, activityId)).limit(1);
         if (!act) throw new NotFoundError('Activity not found.');
 
-        const [ay] = await db.select({ isLocked: academicYears.isLocked }).top(1).from(academicYears).where(eq(academicYears.id, act.academicYearId));
+        const [ay] = await db.select({ isLocked: academicYears.isLocked }).from(academicYears).where(eq(academicYears.id, act.academicYearId)).limit(1);
         if (ay?.isLocked) throw new ForbiddenError('Cannot update activity in a locked academic year.');
 
         const { month, tentativeDate, activity, type } = activitySchema.parse(req.body);
@@ -64,7 +64,7 @@ export const updateActivity = async (req: Request, res: Response) => {
             tentativeDate,
             activity,
             type
-        }).where(eq(activityCalendar.id, activityId)).output();
+        }).where(eq(activityCalendar.id, activityId)).returning();
         
         ok(res, updatedItem, 'Activity updated.');
     } catch (err) { handleError(res, err); }
@@ -74,10 +74,10 @@ export const deleteActivity = async (req: Request, res: Response) => {
     try {
         const activityId = positiveIntParam.parse(req.params.id);
 
-        const [act] = await db.select({ academicYearId: activityCalendar.academicYearId }).top(1).from(activityCalendar).where(eq(activityCalendar.id, activityId));
+        const [act] = await db.select({ academicYearId: activityCalendar.academicYearId }).from(activityCalendar).where(eq(activityCalendar.id, activityId)).limit(1);
         if (!act) throw new NotFoundError('Activity not found.');
 
-        const [ay] = await db.select({ isLocked: academicYears.isLocked }).top(1).from(academicYears).where(eq(academicYears.id, act.academicYearId));
+        const [ay] = await db.select({ isLocked: academicYears.isLocked }).from(academicYears).where(eq(academicYears.id, act.academicYearId)).limit(1);
         if (ay?.isLocked) throw new ForbiddenError('Cannot delete activity in a locked academic year.');
 
         await db.delete(activityCalendar).where(eq(activityCalendar.id, activityId));

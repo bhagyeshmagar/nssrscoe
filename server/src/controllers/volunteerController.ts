@@ -158,9 +158,9 @@ export const getPublicVolunteers = async (req: Request, res: Response) => {
         // Find AY for the requesting volunteer
         const [vol] = await db
             .select({ academicYearId: volunteers.academicYearId })
-            .top(1).from(volunteers)
+            .from(volunteers)
             .where(eq(volunteers.id, volunteerUser.id))
-            ;
+            .limit(1);
         if (!vol) throw new NotFoundError('Volunteer not found.');
 
         const result = await volService.listVolunteersForAY(vol.academicYearId, { isActive: true, sortBy: 'department' });

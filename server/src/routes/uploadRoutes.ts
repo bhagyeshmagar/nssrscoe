@@ -2,62 +2,55 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import rateLimit from 'express-rate-limit';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
-import { BlobServiceClient } from '@azure/storage-blob';
+import {
+    isR2Enabled,
+    uploadStreamToR2,
+    deleteObjectFromR2,
+} from '../services/storageService';
 
 const router = Router();
 
 // ── Storage backend ───────────────────────────────────────────────────────────
-// In production (AZURE_STORAGE_CONNECTION_STRING set): stream directly to Azure Blob.
-// In dev (env var absent): fall back to local disk so local dev needs no Azure account.
+// Production (R2_* env vars set): stream directly to Cloudflare R2 (10 GB free, zero egress).
+// Dev / Preview (R2_* unset): fall back to local disk so local dev needs no R2 account.
 
-const uploadsDir = path.join(__dirname, '../../uploads');
+const uploadsDir = path.resolve(__dirname, '../../uploads');
+const USE_R2 = isR2Enabled();
 
-const getBlobContainerClient = () => {
-    const connStr = process.env.AZURE_STORAGE_CONNECTION_STRING;
-    const container = process.env.AZURE_STORAGE_CONTAINER || 'nss-uploads';
-    if (!connStr) return null;
-    return BlobServiceClient.fromConnectionString(connStr).getContainerClient(container);
-};
-
-const containerClient = getBlobContainerClient();
-const USE_AZURE = !!containerClient;
-
-if (!USE_AZURE) {
+if (!USE_R2) {
     if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-    console.log('[upload] Azure Blob not configured — using local disk storage');
+    console.log('[upload] Cloudflare R2 not configured — using local disk storage');
 } else {
-    console.log('[upload] Azure Blob storage enabled');
+    console.log('[upload] Cloudflare R2 object storage enabled');
 }
 
 // Shared filename generator
-const buildBlobName = (file: Express.Multer.File): string => {
+const buildObjectKey = (file: Express.Multer.File): string => {
     const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
     const ext = path.extname(file.originalname).toLowerCase();
     return `${file.fieldname}-${uniqueSuffix}${ext}`;
 };
 
-// Azure Blob storage engine
-const azureEngine: multer.StorageEngine = {
+// Cloudflare R2 storage engine (S3-compatible) with exact byte counting
+const r2Engine: multer.StorageEngine = {
     _handleFile(_req: any, file: any, cb: any) {
-        const blobName = buildBlobName(file);
-        const blockBlobClient = containerClient!.getBlockBlobClient(blobName);
-        blockBlobClient
-            .uploadStream(file.stream, undefined, undefined, {
-                blobHTTPHeaders: { blobContentType: file.mimetype },
-            })
-            .then(() => cb(null, { filename: blobName, url: blockBlobClient.url, size: 0 }))
+        const key = buildObjectKey(file);
+        uploadStreamToR2(file.stream, key, file.mimetype)
+            .then(({ url, size }) => cb(null, { filename: key, url, size }))
             .catch(cb);
     },
     _removeFile(_req: any, file: any, cb: any) {
-        containerClient!.deleteBlob(file.filename).then(() => cb(null)).catch(cb);
+        if (!file?.filename) return cb(null);
+        deleteObjectFromR2(file.filename).then(() => cb(null)).catch(cb);
     },
 };
 
 // Local disk storage engine (dev fallback)
 const diskEngine = multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => cb(null, buildBlobName(file)),
+    filename: (_req, file, cb) => cb(null, buildObjectKey(file)),
 });
 
 // Allowed extension → MIME pairs (both must match)
@@ -83,7 +76,7 @@ const ALLOWED_TYPES: Record<string, string> = {
 };
 
 const fileFilter = (_req: Express.Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-    const ext  = path.extname(file.originalname).toLowerCase();
+    const ext = path.extname(file.originalname).toLowerCase();
     const expectedMime = ALLOWED_TYPES[ext];
     if (expectedMime && file.mimetype === expectedMime) return cb(null, true);
     if (ext === '.jpg' && file.mimetype === 'image/jpg') return cb(null, true);
@@ -91,12 +84,10 @@ const fileFilter = (_req: Express.Request, file: Express.Multer.File, cb: multer
 };
 
 const upload = multer({
-    storage: USE_AZURE ? azureEngine : diskEngine,
+    storage: USE_R2 ? r2Engine : diskEngine,
     fileFilter,
     limits: { fileSize: 100 * 1024 * 1024 },
 });
-
-import rateLimit from 'express-rate-limit';
 
 // Strict rate limiter for uploads — prevents DoS from bulk large file uploads
 const uploadRateLimiter = rateLimit({
@@ -111,7 +102,7 @@ const uploadRateLimiter = rateLimit({
 router.use(authenticateToken);
 
 // Upload single file
-router.post('/single', uploadRateLimiter, (req, res, next) => {
+router.post('/single', uploadRateLimiter, (req, res) => {
     upload.single('file')(req, res, (err: any) => {
         if (err) {
             console.error('[upload] Error:', err);
@@ -131,17 +122,15 @@ router.post('/single', uploadRateLimiter, (req, res, next) => {
         // Custom size enforcement: 10MB limit for non-videos
         const isVideo = req.file.mimetype.startsWith('video/');
         if (!isVideo && req.file.size > 10 * 1024 * 1024) {
-            // Cleanup: Azure Blob or local disk
-            if (USE_AZURE) {
-                containerClient!.deleteBlob(req.file.filename).catch(e => console.error('Cleanup error', e));
+            if (USE_R2) {
+                deleteObjectFromR2(req.file.filename).catch(e => console.error('Cleanup error', e));
             } else {
                 fs.promises.unlink((req.file as any).path).catch(e => console.error('Cleanup error', e));
             }
             return res.status(400).json({ success: false, message: 'File too large. Maximum size for non-video files is 10 MB.' });
         }
 
-        // URL: Azure returns an absolute https URL; local disk returns a relative /uploads/ path
-        const url = USE_AZURE
+        const url = USE_R2
             ? (req.file as any).url
             : `/uploads/${req.file.filename}`;
 
@@ -183,8 +172,8 @@ router.post('/multiple', uploadRateLimiter, (req, res) => {
         // Custom size enforcement: 10MB limit for non-videos
         const overLimitFiles = uploadedFiles.filter(f => !f.mimetype.startsWith('video/') && f.size > 10 * 1024 * 1024);
         if (overLimitFiles.length > 0) {
-            if (USE_AZURE) {
-                Promise.all(uploadedFiles.map(f => containerClient!.deleteBlob(f.filename).catch(e => console.error('Cleanup error', e))));
+            if (USE_R2) {
+                Promise.all(uploadedFiles.map(f => deleteObjectFromR2(f.filename).catch(e => console.error('Cleanup error', e))));
             } else {
                 Promise.all(uploadedFiles.map(f => fs.promises.unlink((f as any).path).catch(e => console.error('Cleanup error', e))));
             }
@@ -192,7 +181,7 @@ router.post('/multiple', uploadRateLimiter, (req, res) => {
         }
 
         const files = uploadedFiles.map(file => ({
-            url: USE_AZURE ? (file as any).url : `/uploads/${file.filename}`,
+            url: USE_R2 ? (file as any).url : `/uploads/${file.filename}`,
             filename: file.filename,
             originalName: file.originalname,
             size: file.size,
@@ -204,7 +193,7 @@ router.post('/multiple', uploadRateLimiter, (req, res) => {
 
 // Delete a file — sanitise filename to prevent path traversal
 router.delete('/:filename', requireAdmin, async (req, res) => {
-    const rawFilename = req.params.filename;
+    const rawFilename = Array.isArray(req.params.filename) ? req.params.filename[0] : req.params.filename;
     const filename = path.basename(rawFilename);
 
     if (!filename || filename !== rawFilename || filename.startsWith('.')) {
@@ -212,11 +201,11 @@ router.delete('/:filename', requireAdmin, async (req, res) => {
     }
 
     try {
-        if (USE_AZURE) {
-            await containerClient!.deleteBlob(filename);
+        if (USE_R2) {
+            await deleteObjectFromR2(filename);
         } else {
-            const filePath = path.join(uploadsDir, filename);
-            if (!filePath.startsWith(uploadsDir + path.sep) && filePath !== uploadsDir) {
+            const filePath = path.resolve(uploadsDir, filename);
+            if (!filePath.startsWith(uploadsDir + path.sep)) {
                 return res.status(400).json({ success: false, message: 'Invalid filename.' });
             }
             if (!fs.existsSync(filePath)) {

@@ -44,7 +44,7 @@ export const addEventImages = async (req: Request, res: Response) => {
             caption:  img.caption ? String(img.caption).trim() : null,
         }));
 
-        const result = await db.insert(eventImages).output().values(insertData);
+        const result = await db.insert(eventImages).values(insertData).returning();
         created(res, result);
     } catch (error) {
         handleError(res, error);
@@ -59,8 +59,9 @@ export const setMasterImage = async (req: Request, res: Response) => {
 
         // Verify the image belongs to this event
         const [img] = await db.select({ id: eventImages.id })
-            .top(1).from(eventImages)
-            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)));
+            .from(eventImages)
+            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)))
+            .limit(1);
         if (!img) throw new NotFoundError('Image not found for this event.');
 
         // Unset all masters, then set the requested one transactionally
@@ -86,8 +87,9 @@ export const deleteEventImage = async (req: Request, res: Response) => {
         const eventId = positiveIntParam.parse(req.params.eventId);
         const imageId = positiveIntParam.parse(req.params.imageId);
 
-        const [existing] = await db.select({ id: eventImages.id }).top(1).from(eventImages)
-            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)));
+        const [existing] = await db.select({ id: eventImages.id }).from(eventImages)
+            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)))
+            .limit(1);
         if (!existing) throw new NotFoundError('Image not found for this event.');
 
         await db.delete(eventImages).where(eq(eventImages.id, imageId));
@@ -103,8 +105,9 @@ export const updateEventImage = async (req: Request, res: Response) => {
         const eventId = positiveIntParam.parse(req.params.eventId);
         const imageId = positiveIntParam.parse(req.params.imageId);
 
-        const [existing] = await db.select({ id: eventImages.id }).top(1).from(eventImages)
-            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)));
+        const [existing] = await db.select({ id: eventImages.id }).from(eventImages)
+            .where(and(eq(eventImages.id, imageId), eq(eventImages.eventId, eventId)))
+            .limit(1);
         if (!existing) throw new NotFoundError('Image not found for this event.');
 
         const { caption, isMaster } = req.body as { caption?: string | null; isMaster?: boolean };

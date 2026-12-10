@@ -23,7 +23,7 @@ router.put(
     authenticateToken, requireSuperAdmin,
     async (req: Request, res: Response) => {
         try {
-            const { department } = req.params;
+            const department = Array.isArray(req.params.department) ? req.params.department[0] : req.params.department;
             const { name, email } = req.body;
             if (!name || !email) {
                 return res.status(400).json({ success: false, message: 'name and email are required.' });

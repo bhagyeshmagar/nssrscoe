@@ -9,7 +9,10 @@ export const connectSocket = () => {
     if (!token) return;
 
     if (!socket) {
-        socket = io(import.meta.env.VITE_API_URL?.replace('/api', '') || 'http://localhost:5000', {
+        const socketUrl = import.meta.env.VITE_API_URL
+            ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '')
+            : undefined;
+        socket = io(socketUrl, {
             auth: { token },
             query: { role: userRole }
         });

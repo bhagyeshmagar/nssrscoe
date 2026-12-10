@@ -3,18 +3,19 @@ import request from 'supertest';
 import app from '../index';
 
 describe('Server Health Check', () => {
-    it('should return 200 OK from the root route', async () => {
-        const response = await request(app).get('/');
-        
+    it('should return 200 OK with database and storage status from /api/health', async () => {
+        const response = await request(app).get('/api/health');
+
         expect(response.status).toBe(200);
-        expect(response.text).toContain('Express + TypeScript Server is running');
+        expect(response.body.status).toBe('ok');
+        expect(['postgres', 'memory']).toContain(response.body.database);
+        expect(['r2', 'local']).toContain(response.body.storage);
+        expect(typeof response.body.uptime).toBe('number');
     });
 
-    it('should return 404 for unknown routes', async () => {
-        const response = await request(app).get('/random-unknown-route-12345');
-        
-        // Our error handler typically returns 404 for unknown routes or JSON error
-        // Note: Without a catch-all route, express might just return HTML 404, so we test status.
+    it('should return 404 for unknown API routes', async () => {
+        const response = await request(app).get('/api/random-unknown-route-12345');
+
         expect(response.status).toBe(404);
     });
 });

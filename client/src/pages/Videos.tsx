@@ -38,11 +38,6 @@ const Videos = () => {
     const [selectedVideo, setSelectedVideo] = useState<VideoItem | null>(null);
     const [youtubeUrl, setYoutubeUrl] = useState<string>('https://www.youtube.com/@NSSRSCOE'); // Fallback
 
-    useEffect(() => {
-        fetchVideos();
-        fetchSettings();
-    }, []);
-
     const fetchSettings = async () => {
         try {
             const res = await settingsAPI.get();
@@ -66,6 +61,11 @@ const Videos = () => {
             setLoading(false);
         }
     };
+
+    useEffect(() => {
+        fetchVideos();
+        fetchSettings();
+    }, []);
 
     if (loading) {
         return (

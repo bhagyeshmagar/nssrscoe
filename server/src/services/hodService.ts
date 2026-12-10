@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db';
 import { hodContacts } from '../db/schema';
 import { NotFoundError } from '../lib/errors';
+import { isPgUniqueViolation } from '../db/pgErrors';
 
 export const listHods = async () => {
     return db
@@ -22,7 +23,7 @@ export const upsertHod = async (department: string, name: string, email: string)
         .update(hodContacts)
         .set({ name, email, updatedAt: new Date() })
         .where(eq(hodContacts.department, department))
-        .output();
+        .returning();
     
     if (updated) {
         return updated;
@@ -32,18 +33,17 @@ export const upsertHod = async (department: string, name: string, email: string)
         // If nothing was updated, it means it doesn't exist yet, so try to insert
         const [created] = await db
             .insert(hodContacts)
-            .output()
-            .values({ department, name, email });
+            .values({ department, name, email })
+            .returning();
         return created;
     } catch (e: any) {
-        // If two concurrent requests try to insert the same department, one will throw a Unique Key/Index violation
-        // MSSQL error codes: 2627 (Unique constraint), 2601 (Unique index)
-        if (e.number === 2627 || e.number === 2601) {
+        // If two concurrent requests try to insert the same department, one will throw a PostgreSQL unique violation (23505)
+        if (isPgUniqueViolation(e)) {
             const [lateUpdate] = await db
                 .update(hodContacts)
                 .set({ name, email, updatedAt: new Date() })
                 .where(eq(hodContacts.department, department))
-                .output();
+                .returning();
             if (lateUpdate) return lateUpdate;
         }
         throw e;
@@ -56,7 +56,7 @@ export const updateHod = async (id: number, data: { name?: string; email?: strin
         .update(hodContacts)
         .set({ ...data, updatedAt: new Date() })
         .where(eq(hodContacts.id, id))
-        .output();
+        .returning();
     return updated;
 };
 

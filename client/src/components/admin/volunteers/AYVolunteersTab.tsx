@@ -23,6 +23,8 @@ import {
     volunteerKeys
 } from '../../../hooks/useVolunteers';
 
+const generatePassword = () => Math.random().toString(36).slice(-8);
+
 export const AYVolunteersTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
     const queryClient = useQueryClient();
     const { data: years = [] } = useAcademicYears();
@@ -38,7 +40,7 @@ export const AYVolunteersTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) =>
     const [exportData, setExportData] = useState<VolunteerWithProfile[]>([]);
     const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
     const [deletePassword, setDeletePassword] = useState('');
-    const generatePassword = () => Math.random().toString(36).slice(-8);
+    const [deleteError, setDeleteError] = useState('');
     const { msg, flash } = useFlash();
     const [actionId, setActionId] = useState<number | null>(null);
     const [attendance, setAttendance] = useState<VolunteerAttendanceRecord[]>([]);
@@ -101,20 +103,25 @@ export const AYVolunteersTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) =>
 
     const confirmDelete = (id: number) => {
         setDeleteConfirmId(id);
+        setDeletePassword('');
+        setDeleteError('');
     };
 
     const executeDelete = async () => {
         if (!deleteConfirmId || !deletePassword) {
+            setDeleteError('Superadmin password is required for hard delete.');
             toast.error('Superadmin password is required for hard delete.');
             return;
         }
+        setDeleteError('');
         setActionId(deleteConfirmId);
         try { 
             await deleteVolunteer.mutateAsync({ id: deleteConfirmId, password: deletePassword }); 
             setDeleteConfirmId(null);
             setDeletePassword('');
+            setDeleteError('');
         } catch (e: any) { 
-            // Error handled by mutation
+            setDeleteError(e?.response?.data?.message || 'Failed to delete volunteer.');
         } finally {
             setActionId(null);
         }
@@ -268,13 +275,16 @@ export const AYVolunteersTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) =>
                             <input 
                                 type="password" 
                                 value={deletePassword} 
-                                onChange={e => setDeletePassword(e.target.value)}
+                                onChange={e => { setDeletePassword(e.target.value); if (deleteError) setDeleteError(''); }}
                                 placeholder="Enter your superadmin password"
-                                className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-red-500"
+                                className={`w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-red-500 ${deleteError ? 'border-red-500' : ''}`}
                             />
+                            {deleteError && (
+                                <p className="text-red-600 text-xs mt-2 font-medium">{deleteError}</p>
+                            )}
                         </div>
                         <div className="flex justify-end gap-3">
-                            <button onClick={() => { setDeleteConfirmId(null); setDeletePassword(''); }} className="px-4 py-2 font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors">Cancel</button>
+                            <button onClick={() => { setDeleteConfirmId(null); setDeletePassword(''); setDeleteError(''); }} className="px-4 py-2 font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors">Cancel</button>
                             <button onClick={executeDelete} disabled={actionId === deleteConfirmId || !deletePassword} className="px-4 py-2 font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors">
                                 {actionId === deleteConfirmId ? 'Deleting...' : 'Hard Delete'}
                             </button>

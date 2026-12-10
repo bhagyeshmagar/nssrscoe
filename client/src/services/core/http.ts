@@ -5,13 +5,14 @@ import type { ApiResponse } from '../types/response';
 
 export type { ApiResponse, PaginatedResponse } from '../types/response';
 
-let rawApiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-rawApiUrl = rawApiUrl.replace(/\/+$/, '');
-if (!rawApiUrl.endsWith('/api')) {
+let rawApiUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+if (!rawApiUrl) {
+    rawApiUrl = '/api';
+} else if (!rawApiUrl.endsWith('/api')) {
     rawApiUrl = `${rawApiUrl}/api`;
 }
 export const API_BASE_URL = rawApiUrl;
-export const UPLOAD_BASE_URL = API_BASE_URL.replace(/\/api$/, '');
+export const UPLOAD_BASE_URL = API_BASE_URL === '/api' ? '' : API_BASE_URL.replace(/\/api$/, '');
 
 interface CustomAxiosInstance extends Omit<AxiosInstance, 'get' | 'post' | 'put' | 'patch' | 'delete'> {
     // T has no default — callers must be explicit, preventing silent `any` returns.

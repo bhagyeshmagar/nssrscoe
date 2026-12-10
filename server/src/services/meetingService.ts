@@ -16,7 +16,7 @@ export interface CreateMeetingInput {
 }
 
 export const createMeeting = async (ayId: number, input: CreateMeetingInput, adminId: number) => {
-    const [meeting] = await db.insert(meetings).output().values({
+    const [meeting] = await db.insert(meetings).values({
         academicYearId: ayId,
         title: input.title,
         description: input.description,
@@ -26,7 +26,7 @@ export const createMeeting = async (ayId: number, input: CreateMeetingInput, adm
         location: input.location,
         createdById: adminId,
         specialCampId: input.specialCampId ?? null,
-    });
+    }).returning();
 
     await logAudit({ action: 'meeting.create', entityType: 'meeting', entityId: meeting.id, performedById: adminId, academicYearId: ayId });
 
@@ -104,7 +104,7 @@ export const updateMeeting = async (id: number, input: Partial<CreateMeetingInpu
 
     const updateData: Partial<typeof meetings.$inferInsert> = { ...input };
 
-    const [updated] = await db.update(meetings).set(updateData).where(eq(meetings.id, id)).output();
+    const [updated] = await db.update(meetings).set(updateData).where(eq(meetings.id, id)).returning();
     await logAudit({ action: 'meeting.update', entityType: 'meeting', entityId: id, performedById: adminId });
     return updated;
 };
@@ -117,7 +117,7 @@ export const startMeeting = async (id: number, adminId: number) => {
     const [updated] = await db.update(meetings).set({
         status: 'active',
         startedAt: new Date(),
-    }).where(eq(meetings.id, id)).output();
+    }).where(eq(meetings.id, id)).returning();
     
     await logAudit({ action: 'meeting.start', entityType: 'meeting', entityId: id, performedById: adminId });
     return updated;
@@ -135,7 +135,7 @@ export const endMeeting = async (id: number, adminId: number) => {
         status: 'ended',
         endedAt,
         durationMinutes,
-    }).where(eq(meetings.id, id)).output();
+    }).where(eq(meetings.id, id)).returning();
     
     await logAudit({ action: 'meeting.end', entityType: 'meeting', entityId: id, performedById: adminId });
     return updated;
@@ -150,14 +150,14 @@ export const reopenMeeting = async (id: number, adminId: number) => {
         status: 'active',
         endedAt: null,
         durationMinutes: null,
-    }).where(eq(meetings.id, id)).output();
+    }).where(eq(meetings.id, id)).returning();
     
     await logAudit({ action: 'meeting.reopen', entityType: 'meeting', entityId: id, performedById: adminId });
     return updated;
 };
 
 export const deleteMeeting = async (id: number, adminId: number) => {
-    const [deleted] = await db.delete(meetings).where(eq(meetings.id, id)).output();
+    const [deleted] = await db.delete(meetings).where(eq(meetings.id, id)).returning();
     if (!deleted) throw new NotFoundError('Meeting not found');
     await logAudit({ action: 'meeting.delete', entityType: 'meeting', entityId: id, performedById: adminId });
     return deleted;
@@ -253,9 +253,9 @@ export const markMeetingAttendance = async (meetingId: number, volunteerId: numb
             markedAt: new Date(),
             markedById: adminId,
             volunteerType: vol.status,
-        }).where(eq(meetingAttendance.id, existing.id)).output();
+        }).where(eq(meetingAttendance.id, existing.id)).returning();
     } else {
-        return await db.insert(meetingAttendance).output().values({
+        return await db.insert(meetingAttendance).values({
             meetingId,
             volunteerId,
             status,
@@ -263,7 +263,7 @@ export const markMeetingAttendance = async (meetingId: number, volunteerId: numb
             markedAt: new Date(),
             markedById: adminId,
             volunteerType: vol.status,
-        });
+        }).returning();
     }
 };
 

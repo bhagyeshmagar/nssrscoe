@@ -1,0 +1,91 @@
+# ₹0 Free Production Deployment Guide (PostgreSQL + Cloudflare R2)
+
+This architecture runs the NSS RSCOE web application at **₹0/month** with **~11 GB of free storage** and low latency across India:
+
+| Layer | Provider (Free Tier) | Region | Free Allowance |
+| --- | --- | --- | --- |
+| **Frontend (React PWA)** | Cloudflare Pages | Global CDN (Mumbai, Pune, Delhi, Chennai edge) | Unlimited bandwidth & requests |
+| **Backend API + Socket.IO** | Render Free Web Service | Singapore | 750 hrs/month (auto-deploys from GitHub) |
+| **PostgreSQL Database** | Neon Free *(or Supabase Mumbai)* | Singapore *(or Mumbai)* | **1 GB** PG storage (Neon) / 500 MB (Supabase) |
+| **Images, Videos & PDFs** | Cloudflare R2 | Automatic / APAC | **10 GB** storage + **0 egress fees** |
+
+---
+
+## Step 1: Create Your Free PostgreSQL Database (Neon)
+
+1. Sign up at [neon.tech](https://neon.tech) and create a new project.
+2. Select **Region: AWS Asia Pacific (Singapore)** for the lowest latency to Render Singapore and India.
+3. Copy the **Pooled Connection String** (it looks like `postgresql://user:pass@ep-xxxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`).
+   - *Alternative (lowest India DB latency):* Create a free project on [supabase.com](https://supabase.com) in **South Asia (Mumbai)** and copy its **Session Pooler** `DATABASE_URL` (`port 5432`). No code changes are required—only `DATABASE_URL` changes.
+
+---
+
+## Step 2: Create Your Free 10 GB Media Bucket (Cloudflare R2)
+
+1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com) → **R2 Object Storage** → **Create bucket**.
+2. Name the bucket `nss-uploads` and choose **Location: Asia-Pacific (APAC)**.
+3. Enable public read access:
+   - Open the bucket → **Settings** → **Public Access** → enable **R2.dev subdomain** (or attach a custom domain like `cdn.yourdomain.org`).
+   - Copy the public URL (e.g., `https://pub-xxxxxxxxxxxx.r2.dev`). This is your `R2_PUBLIC_URL`.
+4. Create API credentials:
+   - Go to **R2** → **Manage R2 API Tokens** → **Create API token**.
+   - Grant **Object Read & Write** permission scoped to the `nss-uploads` bucket.
+   - Save the **Account ID** (`R2_ACCOUNT_ID`), **Access Key ID** (`R2_ACCESS_KEY_ID`), and **Secret Access Key** (`R2_SECRET_ACCESS_KEY`).
+
+---
+
+## Step 3: Deploy the Backend API on Render (Singapore)
+
+1. Push this repository to GitHub.
+2. Open [dashboard.render.com](https://dashboard.render.com) → **New** → **Blueprint** and connect your GitHub repository.
+3. Render automatically detects `render.yaml` (`region: singapore`, `plan: free`, `healthCheckPath: /api/health`).
+4. Fill in the prompted environment variables:
+   - `DATABASE_URL`: your Neon (or Supabase) PostgreSQL connection string
+   - `DEFAULT_SEED_PASSWORD`: a strong initial password for the seeded admin accounts (change immediately after first login)
+   - `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_URL`: from Step 2
+   - `ALLOWED_ORIGINS` and `CLIENT_URL`: set to your Cloudflare Pages URL after Step 4 (e.g., `https://nss-rscoe.pages.dev`)
+   - *(Optional)* `EMAIL_FROM` and `RESEND_API_KEY` (Resend free tier: 3,000 emails/month)
+5. Deploy! On startup, `start:prod` automatically pushes the PostgreSQL schema (`drizzle-kit push --force`), runs the idempotent seed script (`seedAll.ts`) to create initial admin accounts, roles, and the `2025-26` academic year, and boots the server.
+6. Verify deployment by opening `https://<your-render-service>.onrender.com/api/health` — it should return:
+   ```json
+   { "status": "ok", "database": "connected", "storage": "r2", "uptime": 12 }
+   ```
+
+---
+
+## Step 4: Deploy the Frontend PWA on Cloudflare Pages
+
+1. In the Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
+2. Select your repository and configure:
+   - **Framework preset**: Vite
+   - **Root directory**: `client`
+   - **Build command**: `npm ci --prefix .. && npm run build`
+   - **Build output directory**: `dist`
+3. Under **Environment variables (Production)**, add:
+   - `VITE_API_URL` = `https://<your-render-service>.onrender.com` *(no trailing slash)*
+4. Deploy. Cloudflare Pages will serve the SPA from Indian edge PoPs and use `client/public/_redirects` for client-side routes.
+5. Copy your live `https://<project>.pages.dev` URL back into Render's `ALLOWED_ORIGINS` and `CLIENT_URL` environment variables so CORS and pass-email links match.
+
+---
+
+## Step 5: Keep the Free Backend Warm (Fast Response Times)
+
+Render Free spins down web services after 15 minutes of inactivity (causing a 20–40 second cold start on the next request). To eliminate cold starts during active campus hours at ₹0:
+
+1. Create a free monitor on [cron-job.org](https://cron-job.org) or [UptimeRobot](https://uptimerobot.com).
+2. Schedule an HTTP `GET` request every **14 minutes** to:
+   ```
+   https://<your-render-service>.onrender.com/api/health
+   ```
+3. *(Optional)* Restrict the schedule to **07:00–23:00 IST** so your monthly usage stays well inside Render's 750 free hours.
+
+---
+
+## Local Development
+
+- **Zero-config preview**: Leave `DATABASE_URL` and `R2_*` blank in `.env` — the server automatically uses its persistent in-memory database and local `/uploads` folder.
+- **Local PostgreSQL**: Set `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/nss_rscoe` in `.env`, then run:
+  ```bash
+  npm run db:setup --workspace=server
+  npm run dev
+  ```

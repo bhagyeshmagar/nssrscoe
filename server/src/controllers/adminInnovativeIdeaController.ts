@@ -1,7 +1,7 @@
 import { Response, Request } from 'express';
 import { db } from '../db';
-import { innovativeIdeas, volunteers, volunteerProfiles } from '../db/schema';
-import { eq, desc, asc, sql, and, isNull } from 'drizzle-orm';
+import { innovativeIdeas, volunteers, volunteerProfiles, academicYears } from '../db/schema';
+import { eq, desc, asc, and, isNull, ilike, or } from 'drizzle-orm';
 import { ok, handleError } from '../lib/response';
 import { ValidationError, AppError } from '../lib/errors';
 import { z } from 'zod';
@@ -33,21 +33,22 @@ export const getAllIdeas = async (req: Request, res: Response) => {
             deletedAt: innovativeIdeas.deletedAt,
             deletedById: innovativeIdeas.deletedById,
             volunteerName: volunteers.name,
-            academicYearLabel: sql<string>`ay.label`,
+            academicYearLabel: academicYears.label,
             department: volunteerProfiles.department,
             collegeYearAtEnrollment: volunteerProfiles.collegeYearAtEnrollment,
         })
         .from(innovativeIdeas)
         .innerJoin(volunteers, eq(innovativeIdeas.volunteerId, volunteers.id))
         .innerJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
-        .innerJoin(sql`academic_years ay`, eq(volunteers.academicYearId, sql`ay.id`))
+        .innerJoin(academicYears, eq(volunteers.academicYearId, academicYears.id))
         .$dynamic();
 
         const conditions: any[] = [];
 
         if (search) {
-            const safeSearch = String(search).replace(/[%_\[]/g, (m) => `[${m}]`);
-            conditions.push(sql`${innovativeIdeas.title} LIKE ${`%${safeSearch}%`} OR ${innovativeIdeas.description} LIKE ${`%${safeSearch}%`}`);
+            const safeSearch = String(search).replace(/[%_\\]/g, '\\$&');
+            const pattern = `%${safeSearch}%`;
+            conditions.push(or(ilike(innovativeIdeas.title, pattern), ilike(innovativeIdeas.description, pattern)));
         }
 
         if (category) {
@@ -130,7 +131,7 @@ export const approveIdea = async (req: AuthRequest, res: Response) => {
             await db.update(innovativeIdeas).set({
                 ...updatePayload,
                 pendingUpdateData: null,
-                updatedAt: sql`getdate()`,
+                updatedAt: new Date(),
                 updatedById: adminId,
                 approvedById: adminId,
             }).where(eq(innovativeIdeas.id, ideaId));
@@ -142,10 +143,10 @@ export const approveIdea = async (req: AuthRequest, res: Response) => {
         // Default: approve the idea itself
         await db.update(innovativeIdeas).set({
             status: 'approved',
-            approvedAt: sql`getdate()`,
+            approvedAt: new Date(),
             approvedById: adminId,
             rejectionReason: null,
-            updatedAt: sql`getdate()`,
+            updatedAt: new Date(),
         }).where(eq(innovativeIdeas.id, ideaId));
         
         const [updated] = await db.select().from(innovativeIdeas).where(eq(innovativeIdeas.id, ideaId));
@@ -175,7 +176,7 @@ export const rejectIdea = async (req: AuthRequest, res: Response) => {
             // Cancel delete request
             await db.update(innovativeIdeas).set({
                 deleteRequested: false,
-                updatedAt: sql`getdate()`,
+                updatedAt: new Date(),
             }).where(eq(innovativeIdeas.id, ideaId));
             
             const [updated] = await db.select().from(innovativeIdeas).where(eq(innovativeIdeas.id, ideaId));
@@ -186,7 +187,7 @@ export const rejectIdea = async (req: AuthRequest, res: Response) => {
             // Cancel update request
             await db.update(innovativeIdeas).set({
                 pendingUpdateData: null,
-                updatedAt: sql`getdate()`,
+                updatedAt: new Date(),
             }).where(eq(innovativeIdeas.id, ideaId));
             
             const [updated] = await db.select().from(innovativeIdeas).where(eq(innovativeIdeas.id, ideaId));
@@ -197,7 +198,7 @@ export const rejectIdea = async (req: AuthRequest, res: Response) => {
         await db.update(innovativeIdeas).set({
             status: 'rejected',
             rejectionReason: data.reason || null,
-            updatedAt: sql`getdate()`,
+            updatedAt: new Date(),
         }).where(eq(innovativeIdeas.id, ideaId));
         
         const [updated] = await db.select().from(innovativeIdeas).where(eq(innovativeIdeas.id, ideaId));
@@ -275,14 +276,14 @@ export const restoreIdea = async (req: AuthRequest, res: Response) => {
             deletedAt: innovativeIdeas.deletedAt,
             deletedById: innovativeIdeas.deletedById,
             volunteerName: volunteers.name,
-            academicYearLabel: sql<string>`ay.label`,
+            academicYearLabel: academicYears.label,
             department: volunteerProfiles.department,
             collegeYearAtEnrollment: volunteerProfiles.collegeYearAtEnrollment,
         })
         .from(innovativeIdeas)
         .innerJoin(volunteers, eq(innovativeIdeas.volunteerId, volunteers.id))
         .innerJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
-        .innerJoin(sql`academic_years ay`, eq(volunteers.academicYearId, sql`ay.id`))
+        .innerJoin(academicYears, eq(volunteers.academicYearId, academicYears.id))
         .where(eq(innovativeIdeas.id, ideaId));
 
         ok(res, updated, 'Idea restored successfully');

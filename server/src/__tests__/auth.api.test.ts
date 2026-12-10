@@ -24,12 +24,15 @@ describe('Auth API Integration Tests', () => {
         });
 
         it('should return 401 for non-existent user', async () => {
-            // Volunteer login now does: .select().from().innerJoin().where()
-            const mockWhere = vi.fn().mockResolvedValue([]);
+            // Admin login does: .select().from().where().limit(1)
+            // Volunteer login does: .select().from().innerJoin().where()
+            const mockLimit = vi.fn().mockResolvedValue([]);
+            const mockWhereResult: any = Promise.resolve([]);
+            mockWhereResult.limit = mockLimit;
+            const mockWhere = vi.fn().mockReturnValue(mockWhereResult);
             const mockInnerJoin = vi.fn().mockReturnValue({ where: mockWhere });
             const mockFrom = vi.fn().mockReturnValue({ innerJoin: mockInnerJoin, where: mockWhere });
-            const mockTop = vi.fn().mockReturnValue({ from: mockFrom });
-            const mockSelect = vi.fn().mockReturnValue({ from: mockFrom, top: mockTop });
+            const mockSelect = vi.fn().mockReturnValue({ from: mockFrom });
             (db.select as any) = mockSelect;
 
             const res = await request(app)
@@ -49,11 +52,11 @@ describe('Auth API Integration Tests', () => {
                 role: 'volunteer',
                 isActive: true
             };
-            // Login checks admin first (.top(1).from().where()), then volunteer
+            // Login checks admin first (.from().where().limit(1)), then volunteer
             // with a join (.from().innerJoin().where()). Wire both paths.
-            const mockAdminWhere = vi.fn().mockResolvedValue([]);           // admin not found
+            const mockAdminLimit = vi.fn().mockResolvedValue([]);           // admin not found
+            const mockAdminWhere = vi.fn().mockReturnValue({ limit: mockAdminLimit });
             const mockAdminFrom = vi.fn().mockReturnValue({ where: mockAdminWhere });
-            const mockAdminTop = vi.fn().mockReturnValue({ from: mockAdminFrom });
 
             const mockVolWhere = vi.fn().mockResolvedValue([{             // volunteer found
                 volunteer: mockUser,
@@ -64,7 +67,7 @@ describe('Auth API Integration Tests', () => {
 
             // select() is called twice; first call → admin path, second → volunteer path
             (db.select as any) = vi.fn()
-                .mockReturnValueOnce({ top: mockAdminTop, from: mockAdminFrom })
+                .mockReturnValueOnce({ from: mockAdminFrom })
                 .mockReturnValueOnce({ from: mockVolFrom });
 
             const res = await request(app)

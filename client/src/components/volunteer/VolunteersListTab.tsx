@@ -6,10 +6,6 @@ export const VolunteersListTab = () => {
     const [allVolunteers, setAllVolunteers] = useState<VolunteerData[]>([]);
     const [loadingVolunteers, setLoadingVolunteers] = useState(false);
 
-    useEffect(() => {
-        fetchAllVolunteers();
-    }, []);
-
     const fetchAllVolunteers = async () => {
         setLoadingVolunteers(true);
         try {
@@ -22,6 +18,10 @@ export const VolunteersListTab = () => {
             setLoadingVolunteers(false);
         }
     };
+
+    useEffect(() => {
+        fetchAllVolunteers();
+    }, []);
 
     return (
         <div className="bg-white rounded-xl shadow-md p-6">

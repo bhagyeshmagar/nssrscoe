@@ -17,6 +17,7 @@ import {
     AYLockedError,
 } from '../lib/errors';
 import { logAudit, auditAYLock, auditAYArchive } from './auditService';
+import { acquireAdvisoryLock, isPgUniqueViolation, isPgForeignKeyViolation } from '../db/pgErrors';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -40,7 +41,7 @@ export interface UpdateAYInput {
 
 /** Returns the AY or throws 404 */
 const findAY = async (id: number, tx: any = db) => {
-    const [ay] = await tx.select().top(1).from(academicYears).where(eq(academicYears.id, id));
+    const [ay] = await tx.select().from(academicYears).where(eq(academicYears.id, id)).limit(1);
     if (!ay) throw new NotFoundError(`Academic year with id ${id} not found.`);
     return ay;
 };
@@ -64,7 +65,7 @@ export const createAcademicYear = async (input: CreateAYInput, adminId: number) 
 
     try {
         return await db.transaction(async (tx) => {
-            const [ay] = await tx.insert(academicYears).output().values({
+            const [ay] = await tx.insert(academicYears).values({
                 label: input.label,
                 startDate: new Date(input.startDate),
                 endDate: new Date(input.endDate),
@@ -72,7 +73,7 @@ export const createAcademicYear = async (input: CreateAYInput, adminId: number) 
                 isCurrent: false,
                 isLocked: false,
                 isArchived: false,
-            });
+            }).returning();
 
             await logAudit({
                 action: 'academic_year.create',
@@ -86,7 +87,7 @@ export const createAcademicYear = async (input: CreateAYInput, adminId: number) 
             return ay;
         });
     } catch (err: any) {
-        if (err?.number === 2627 || err?.number === 2601 || String(err).includes('UNIQUE KEY')) {
+        if (isPgUniqueViolation(err)) {
             throw new ConflictError(`Academic year "${input.label}" already exists.`);
         }
         throw err;
@@ -101,9 +102,9 @@ export const getAcademicYearById = async (id: number) => findAY(id);
 export const getCurrentAcademicYear = async () => {
     const [ay] = await db
         .select()
-        .top(1).from(academicYears)
+        .from(academicYears)
         .where(eq(academicYears.isCurrent, true))
-        ;
+        .limit(1);
     return ay ?? null;
 };
 
@@ -139,7 +140,7 @@ export const updateAcademicYear = async (id: number, input: UpdateAYInput, admin
                     ...(input.specialCampReportUrl !== undefined && { specialCampReportUrl: input.specialCampReportUrl }),
                 })
                 .where(eq(academicYears.id, id))
-                .output();
+                .returning();
 
             await logAudit({
                 action: 'academic_year.update',
@@ -153,7 +154,7 @@ export const updateAcademicYear = async (id: number, input: UpdateAYInput, admin
             return updated;
         });
     } catch (err: any) {
-        if (err?.number === 2627 || err?.number === 2601 || String(err).includes('UNIQUE KEY')) {
+        if (isPgUniqueViolation(err)) {
             throw new ConflictError(`Academic year label already exists.`);
         }
         throw err;
@@ -170,7 +171,7 @@ export const activateAcademicYear = async (id: number, adminId: number) => {
     try {
         return await db.transaction(async (tx) => {
             // Serialize concurrent activation requests
-            await tx.execute(sql`EXEC sp_getapplock @Resource='AY_ACTIVATE', @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000`);
+            await acquireAdvisoryLock(tx, 'AY_ACTIVATE');
 
             const ay = await findAY(id, tx);
 
@@ -189,7 +190,7 @@ export const activateAcademicYear = async (id: number, adminId: number) => {
                 .update(academicYears)
                 .set({ isCurrent: true })
                 .where(eq(academicYears.id, id))
-                .output();
+                .returning();
 
             await logAudit({
                 action: 'academic_year.activate',
@@ -203,7 +204,7 @@ export const activateAcademicYear = async (id: number, adminId: number) => {
             return updated;
         });
     } catch (err: any) {
-        if (err?.number === 2601 || err?.number === 2627 || String(err).includes('unique index')) {
+        if (isPgUniqueViolation(err)) {
             throw new ConflictError('Another academic year was activated concurrently.');
         }
         throw err;
@@ -231,7 +232,7 @@ export const lockAcademicYear = async (id: number, adminId: number) => {
                 lockedById: adminId,
             })
             .where(eq(academicYears.id, id))
-            .output();
+            .returning();
 
         await auditAYLock(id, adminId, ay.label, tx);
 
@@ -246,7 +247,7 @@ export const unlockAcademicYear = async (id: number, passwordStr: string, adminI
         if (!ay.isLocked) throw new ConflictError(`Academic year "${ay.label}" is not locked.`);
         if (ay.isArchived) throw new ForbiddenError(`Academic year "${ay.label}" is archived and cannot be unlocked.`, 'AY_ARCHIVED');
 
-        const [admin] = await tx.select().top(1).from(admins).where(eq(admins.id, adminId));
+        const [admin] = await tx.select().from(admins).where(eq(admins.id, adminId)).limit(1);
         if (!admin) throw new NotFoundError('Admin not found.');
 
         const isValid = await bcrypt.compare(passwordStr, admin.passwordHash);
@@ -260,7 +261,7 @@ export const unlockAcademicYear = async (id: number, passwordStr: string, adminI
                 lockedById: null,
             })
             .where(eq(academicYears.id, id))
-            .output();
+            .returning();
 
         await logAudit({
             action: 'academic_year.unlock',
@@ -291,7 +292,7 @@ export const archiveAcademicYear = async (id: number, adminId: number) => {
             .update(academicYears)
             .set({ isArchived: true })
             .where(eq(academicYears.id, id))
-            .output();
+            .returning();
 
         await auditAYArchive(id, adminId, ay.label, tx);
 
@@ -313,7 +314,7 @@ export const unarchiveAcademicYear = async (id: number, adminId: number) => {
             .update(academicYears)
             .set({ isArchived: false })
             .where(eq(academicYears.id, id))
-            .output();
+            .returning();
 
         await logAudit({
             action: 'academic_year.unarchive',
@@ -346,7 +347,7 @@ export const deleteAcademicYear = async (id: number, adminId: number) => {
             }, tx);
         });
     } catch (err: any) {
-        if (err?.number === 547 || String(err).includes('REFERENCE constraint')) {
+        if (isPgForeignKeyViolation(err)) {
             throw new ConflictError('Cannot delete this academic year because it has linked records (volunteers, events, etc).');
         }
         throw err;
@@ -370,7 +371,7 @@ export const getAcademicYearStats = async (id: number) => {
                 total: count(),
                 regular: sql<number>`SUM(CASE WHEN ${volunteers.status} = 'regular' THEN 1 ELSE 0 END)`,
                 backup:  sql<number>`SUM(CASE WHEN ${volunteers.status} = 'backup'  THEN 1 ELSE 0 END)`,
-                active:  sql<number>`SUM(CASE WHEN ${volunteers.isActive} = 1    THEN 1 ELSE 0 END)`,
+                active:  sql<number>`SUM(CASE WHEN ${volunteers.isActive} = true   THEN 1 ELSE 0 END)`,
             })
             .from(volunteers)
             .where(eq(volunteers.academicYearId, id)),

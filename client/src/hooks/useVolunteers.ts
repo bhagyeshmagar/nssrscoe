@@ -86,7 +86,10 @@ export const useDeleteVolunteer = (ayId: number | null) => {
             toast.success('Volunteer deleted successfully');
         },
         onError: (error: AxiosError<{ message?: string }>) => {
-            console.error('Delete volunteer error:', error);
+            const status = error.response?.status;
+            if (!status || status >= 500) {
+                console.error('Delete volunteer error:', error);
+            }
             toast.error(error.response?.data?.message || 'Failed to delete volunteer');
         }
     });

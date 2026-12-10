@@ -1,12 +1,9 @@
 import { db } from '../db';
 import { auditLogs } from '../db/schema';
-import type { MsSqlTransaction } from 'drizzle-orm/mssql-core';
-import type { NodeMsSqlQueryResultHKT, NodeMsSqlPreparedQueryHKT } from 'drizzle-orm/node-mssql';
 
 // Covers both the top-level `db` and any transaction object from db.transaction().
-// The 4th generic matches what Drizzle infers: ExtractTablesWithRelations<Record<string, never>>.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Db = typeof db | MsSqlTransaction<NodeMsSqlQueryResultHKT, NodeMsSqlPreparedQueryHKT, Record<string, never>, any>;
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Db = typeof db | DbTransaction;
 
 type LogActionParams = {
     adminId?: number | null;

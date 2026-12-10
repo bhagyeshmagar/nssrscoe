@@ -34,12 +34,12 @@ export const getEvents = async (req: Request, res: Response) => {
             description: events.description,
             date: events.date,
             location: events.location,
-            type: sql<string>`CASE WHEN CAST(events.date AS DATE) > CAST(GETDATE() AS DATE) THEN 'upcoming' WHEN CAST(events.date AS DATE) = CAST(GETDATE() AS DATE) THEN 'today' ELSE 'past' END`.as('type'),
+            type: sql<string>`CASE WHEN CAST(events.date AS DATE) > CURRENT_DATE THEN 'upcoming' WHEN CAST(events.date AS DATE) = CURRENT_DATE THEN 'today' ELSE 'past' END`.as('type'),
             reportUrl: events.reportUrl,
             driveLink: events.driveLink,
             academicYearId: events.academicYearId,
             createdAt: events.createdAt,
-            imageUrl: sql<string>`COALESCE(NULLIF(events.image_url, ''), (SELECT TOP 1 url FROM event_images WHERE event_id = events.id AND is_master = 1), (SELECT TOP 1 url FROM event_images WHERE event_id = events.id))`,
+            imageUrl: sql<string>`COALESCE(NULLIF(events.image_url, ''), (SELECT url FROM event_images WHERE event_id = events.id AND is_master = true LIMIT 1), (SELECT url FROM event_images WHERE event_id = events.id LIMIT 1))`,
             volunteersCount: sql<number>`(SELECT COUNT(ar.id) FROM attendance_records ar JOIN attendance_sessions s ON ar.session_id = s.id WHERE s.event_id = events.id AND ar.status = 'present')`,
             approvalStatus: events.approvalStatus,
         }).from(events);
@@ -66,8 +66,9 @@ export const createEvent = async (req: Request, res: Response) => {
 
         const [currentAY] = await db
             .select({ id: academicYears.id, isLocked: academicYears.isLocked })
-            .top(1).from(academicYears)
-            .where(eq(academicYears.isCurrent, true));
+            .from(academicYears)
+            .where(eq(academicYears.isCurrent, true))
+            .limit(1);
 
         if (currentAY?.isLocked) {
             throw new ForbiddenError('Current academic year is locked.', 'AY_LOCKED');
@@ -78,7 +79,7 @@ export const createEvent = async (req: Request, res: Response) => {
         const approvedById = user?.isSuperadmin ? user.id : null;
         const approvedAt = user?.isSuperadmin ? new Date() : null;
 
-        const [newEvent] = await db.insert(events).output().values({
+        const [newEvent] = await db.insert(events).values({
             title: String(title).trim(),
             description: String(description).trim(),
             location: String(location).trim(),
@@ -89,7 +90,7 @@ export const createEvent = async (req: Request, res: Response) => {
             approvalStatus,
             approvedById,
             approvedAt,
-        });
+        }).returning();
 
         created(res, newEvent);
     } catch (error) {
@@ -111,7 +112,7 @@ export const updateEvent = async (req: Request, res: Response) => {
         if (driveLink !== undefined)   updateData.driveLink = driveLink;
         if (date !== undefined)        updateData.date = new Date(date);
 
-        const [updated] = await db.update(events).set(updateData).where(eq(events.id, id)).output();
+        const [updated] = await db.update(events).set(updateData).where(eq(events.id, id)).returning();
         ok(res, updated);
     } catch (error) {
         handleError(res, error);

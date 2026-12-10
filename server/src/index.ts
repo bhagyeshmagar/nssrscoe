@@ -22,6 +22,8 @@ import registrationRoutes from './routes/registrationRoutes';
 import { errorHandler } from './middleware/errorHandler';
 import { initSocket } from './services/socketService'; 
 import { startCronJobs } from './services/cronService';
+import { checkDbConnection, closeDbPool } from './db';
+import { getStorageBackendName } from './services/storageService';
 
 // New AY-scoped route imports
 import academicYearRoutes from './routes/academicYearRoutes';
@@ -44,40 +46,31 @@ import adminAchievementRoutes from './routes/adminAchievementRoutes';
 import { apiRateLimiter } from './middleware/rateLimiter';
 import { cachePublicData, cacheImmutableFile } from './middleware/cache';
 
+import crypto from 'crypto';
+import fs from 'fs';
+
 dotenv.config();
 
-if (!process.env.JWT_SECRET) {
-    throw new Error('JWT_SECRET environment variable is required');
-}
-if (process.env.JWT_SECRET.length < 32) {
-    throw new Error('JWT_SECRET must be at least 32 characters long. Generate one with: node -e "console.log(require(\'crypto\').randomBytes(64).toString(\'hex\'))"');
+if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+    console.warn('[AI Studio] JWT_SECRET not set or shorter than 32 chars — generating ephemeral session secret');
+    process.env.JWT_SECRET = crypto.randomBytes(32).toString('hex');
 }
 
 const app: Express = express();
 app.set('trust proxy', 1);
-const port = process.env.PORT || 5000;
+const port = Number(process.env.PORT) || 3000;
 
-// Security middleware
-app.use((req, res, next) => {
-    console.log('[API Request]', req.method, req.url);
+// Log API requests only (skip static frontend assets)
+app.use('/api', (req, res, next) => {
+    console.log('[API Request]', req.method, req.originalUrl);
     next();
 });
 
 import hpp from 'hpp';
 app.use(helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' }, // Allow serving images
-    contentSecurityPolicy: {
-        directives: {
-            defaultSrc: ["'self'"],
-            scriptSrc: ["'self'", "'unsafe-inline'"], // unsafe-inline for some React dev tools, ideally removed in prod
-            styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-            fontSrc: ["'self'", "https://fonts.gstatic.com"],
-            imgSrc: ["'self'", "data:", "blob:"],
-            connectSrc: ["'self'"],
-            objectSrc: ["'none'"],
-            upgradeInsecureRequests: [],
-        },
-    },
+    contentSecurityPolicy: false,
+    frameguard: false, // Allow embedding in AI Studio preview iframe
 }));
 app.use(hpp()); // Protect against HTTP Parameter Pollution attacks
 
@@ -116,8 +109,15 @@ app.use('/api', apiRateLimiter);
 // always produce a new URL).
 app.use('/uploads', cacheImmutableFile, express.static(path.join(__dirname, '../uploads')));
 
-app.get('/', (req: Request, res: Response) => {
-    res.send('Express + TypeScript Server is running');
+app.get('/api/health', async (_req: Request, res: Response) => {
+    const database = await checkDbConnection();
+    const payload = {
+        status: database === 'error' ? 'degraded' : 'ok',
+        database,
+        storage: getStorageBackendName(),
+        uptime: Math.floor(process.uptime()),
+    };
+    res.status(database === 'error' ? 503 : 200).json(payload);
 });
 
 // ── Academic Year — root resource ─────────────────────────────────────────────
@@ -162,12 +162,19 @@ app.use('/api/email',         emailRoutes);         // email logs, stats, send-r
 app.use('/api/admin/innovative-ideas', adminInnovativeIdeaRoutes);
 app.use('/api/admin/achievements',     adminAchievementRoutes);
 
-// Serve Frontend in Production (For Docker / Option B)
-if (process.env.NODE_ENV === 'production') {
-    const clientBuildPath = path.join(__dirname, '../../client/dist');
+// Serve Frontend SPA from built client/dist
+const clientBuildPath = path.resolve(__dirname, '../../client/dist');
+if (fs.existsSync(path.join(clientBuildPath, 'index.html'))) {
     app.use(express.static(clientBuildPath));
-    app.get('*', (req, res) => {
+    app.use((req, res, next) => {
+        if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/uploads')) {
+            return next();
+        }
         res.sendFile(path.join(clientBuildPath, 'index.html'));
+    });
+} else {
+    app.get('/', (_req: Request, res: Response) => {
+        res.send('Express + TypeScript Server is running');
     });
 }
 
@@ -180,14 +187,25 @@ export const server = http.createServer(app);
 initSocket(server);
 
 // Start Cron Jobs
-if (process.env.NODE_ENV !== 'test') {
+if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
     startCronJobs();
 }
 
-if (process.env.NODE_ENV !== 'test') {
-    server.listen(port, async () => {
-        console.log(`⚡️[server]: Server is running at http://localhost:${port}`);
+if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    server.listen(port, '0.0.0.0', async () => {
+        console.log(`⚡️[server]: Server is running at http://0.0.0.0:${port}`);
     });
+
+    const shutdown = async (signal: string) => {
+        console.log(`[server] Received ${signal} — closing HTTP server and DB pool...`);
+        server.close(async () => {
+            await closeDbPool().catch(() => {});
+            process.exit(0);
+        });
+    };
+
+    process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+    process.on('SIGINT', () => { void shutdown('SIGINT'); });
 }
 
 export default app;

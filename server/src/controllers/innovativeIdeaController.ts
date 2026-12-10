@@ -1,8 +1,8 @@
 import { Response, Request } from 'express';
 import { AuthRequest } from '../middleware/auth';
 import { db } from '../db';
-import { innovativeIdeas, volunteers, volunteerProfiles } from '../db/schema';
-import { eq, and, desc, asc, sql, isNull } from 'drizzle-orm';
+import { innovativeIdeas, volunteers, volunteerProfiles, academicYears } from '../db/schema';
+import { eq, and, desc, asc, isNull, ilike, or } from 'drizzle-orm';
 import { ok, created, handleError } from '../lib/response';
 import { ValidationError, UnauthorizedError, AppError } from '../lib/errors';
 import { z } from 'zod';
@@ -38,7 +38,7 @@ export const submitIdea = async (req: AuthRequest, res: Response) => {
 
         const data = createIdeaSchema.parse(req.body);
 
-        const [inserted] = await db.insert(innovativeIdeas).output({ id: innovativeIdeas.id }).values({
+        const [inserted] = await db.insert(innovativeIdeas).values({
             volunteerId: req.user.id,
             title: data.title,
             description: data.description,
@@ -48,7 +48,7 @@ export const submitIdea = async (req: AuthRequest, res: Response) => {
             benefits: data.benefits,
             supportingDocumentUrl: data.supportingDocumentUrl,
             status: 'pending',
-        });
+        }).returning({ id: innovativeIdeas.id });
         
         const [createdIdea] = await db.select().from(innovativeIdeas).where(eq(innovativeIdeas.id, inserted.id));
 
@@ -183,21 +183,22 @@ export const getPublicIdeas = async (req: Request, res: Response) => {
             supportingDocumentUrl: innovativeIdeas.supportingDocumentUrl,
             createdAt: innovativeIdeas.createdAt,
             volunteerName: volunteers.name,
-            academicYearLabel: sql<string>`ay.label`,
+            academicYearLabel: academicYears.label,
             department: volunteerProfiles.department,
             collegeYearAtEnrollment: volunteerProfiles.collegeYearAtEnrollment,
         })
         .from(innovativeIdeas)
         .innerJoin(volunteers, eq(innovativeIdeas.volunteerId, volunteers.id))
         .innerJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
-        .innerJoin(sql`academic_years ay`, eq(volunteers.academicYearId, sql`ay.id`))
+        .innerJoin(academicYears, eq(volunteers.academicYearId, academicYears.id))
         .$dynamic();
 
-        const conditions = [eq(innovativeIdeas.status, 'approved'), isNull(innovativeIdeas.deletedAt)];
+        const conditions: any[] = [eq(innovativeIdeas.status, 'approved'), isNull(innovativeIdeas.deletedAt)];
 
         if (search) {
-            const safeSearch = String(search).replace(/[%_\[]/g, (m) => `[${m}]`);
-            conditions.push(sql`${innovativeIdeas.title} LIKE ${`%${safeSearch}%`} OR ${innovativeIdeas.description} LIKE ${`%${safeSearch}%`}`);
+            const safeSearch = String(search).replace(/[%_\\]/g, '\\$&');
+            const pattern = `%${safeSearch}%`;
+            conditions.push(or(ilike(innovativeIdeas.title, pattern), ilike(innovativeIdeas.description, pattern)));
         }
 
         if (category) {
@@ -245,14 +246,14 @@ export const getPublicIdea = async (req: Request, res: Response) => {
             status: innovativeIdeas.status,
             createdAt: innovativeIdeas.createdAt,
             volunteerName: volunteers.name,
-            academicYearLabel: sql<string>`ay.label`,
+            academicYearLabel: academicYears.label,
             department: volunteerProfiles.department,
             collegeYearAtEnrollment: volunteerProfiles.collegeYearAtEnrollment,
         })
         .from(innovativeIdeas)
         .innerJoin(volunteers, eq(innovativeIdeas.volunteerId, volunteers.id))
         .innerJoin(volunteerProfiles, eq(volunteers.id, volunteerProfiles.volunteerId))
-        .innerJoin(sql`academic_years ay`, eq(volunteers.academicYearId, sql`ay.id`))
+        .innerJoin(academicYears, eq(volunteers.academicYearId, academicYears.id))
         .where(and(eq(innovativeIdeas.id, ideaId), eq(innovativeIdeas.status, 'approved'), isNull(innovativeIdeas.deletedAt)));
 
         if (!idea) {

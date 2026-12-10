@@ -62,8 +62,8 @@ export const getAuditLogs = async (req: Request, res: Response) => {
             .leftJoin(admins, eq(auditLogs.performedById, admins.id))
             .where(whereClause)
             .orderBy(desc(auditLogs.createdAt))
-            .offset(offset)
-            .fetch(limit);
+            .limit(limit)
+            .offset(offset);
 
         paginated(res, logs, {
             total,

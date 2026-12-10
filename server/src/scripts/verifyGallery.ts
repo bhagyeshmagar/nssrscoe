@@ -20,17 +20,17 @@ async function runTests() {
 
     try {
         // 1. Setup Test Admins
-        [superadmin] = await db.insert(admins).output().values({
+        [superadmin] = await db.insert(admins).values({
             username: 'test_superadmin',
             passwordHash: 'mock',
             isSuperadmin: true
-        });
+        }).returning();
 
-        [regularAdmin] = await db.insert(admins).output().values({
+        [regularAdmin] = await db.insert(admins).values({
             username: 'test_admin',
             passwordHash: 'mock',
             isSuperadmin: false
-        });
+        }).returning();
 
         const saToken = createToken(superadmin.id, 'superadmin');
         const adminToken = createToken(regularAdmin.id, 'admin');

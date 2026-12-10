@@ -61,8 +61,8 @@ export const getAchievements = async (req: Request, res: Response) => {
 
         const rows = await baseQuery
             .orderBy(desc(achievements.date))
-            .offset(offset)
-            .fetch(limit);
+            .limit(limit)
+            .offset(offset);
 
         const totalPages = Math.ceil(total / limit);
         return paginated(res, rows, { page, limit, total, totalPages });
@@ -76,14 +76,14 @@ export const createAchievement = async (req: AuthRequest, res: Response) => {
         const body = achievementSchema.parse(req.body);
         const adminId = req.user?.id;
 
-        const [row] = await db.insert(achievements).output({ id: achievements.id }).values({
+        const [row] = await db.insert(achievements).values({
             title:          body.title,
             description:    body.description,
             imageUrl:       body.imageUrl,
             date:           new Date(body.date),
             academicYearId: body.academicYearId ?? null,
             createdById:    adminId ?? null,
-        });
+        }).returning({ id: achievements.id });
 
         const [newRecord] = await db
             .select(selectFields)

@@ -49,14 +49,14 @@ export const createGalleryItem = async (req: Request, res: Response) => {
         const isSuperadmin = authReq.user!.isSuperadmin;
         const status = isSuperadmin ? 'approved' : 'pending';
 
-        const [item] = await db.insert(gallery).output().values({
+        const [item] = await db.insert(gallery).values({
             title,
             description,
             url,
             type,
             status,
             submittedById: getAdminId(authReq),
-        });
+        }).returning();
 
         created(res, item, status === 'pending' 
             ? 'Submitted for superadmin approval.' 
@@ -72,7 +72,7 @@ export const updateGalleryItem = async (req: Request, res: Response) => {
         const id = positiveIntParam.parse(req.params.id);
         const adminId = getAdminId(authReq);
 
-        const [existing] = await db.select({ submittedById: gallery.submittedById }).top(1).from(gallery).where(eq(gallery.id, id));
+        const [existing] = await db.select({ submittedById: gallery.submittedById }).from(gallery).where(eq(gallery.id, id)).limit(1);
         if (!existing) throw new NotFoundError('Gallery item not found.');
 
         if (!authReq.user!.isSuperadmin && existing.submittedById !== adminId) {
@@ -95,7 +95,7 @@ export const updateGalleryItem = async (req: Request, res: Response) => {
         const [item] = await db.update(gallery)
             .set(updates)
             .where(eq(gallery.id, id))
-            .output();
+            .returning();
 
         ok(res, item);
     } catch (error) {
@@ -109,7 +109,7 @@ export const deleteGalleryItem = async (req: Request, res: Response) => {
         const id = positiveIntParam.parse(req.params.id);
         const adminId = getAdminId(authReq);
 
-        const [existing] = await db.select({ submittedById: gallery.submittedById }).top(1).from(gallery).where(eq(gallery.id, id));
+        const [existing] = await db.select({ submittedById: gallery.submittedById }).from(gallery).where(eq(gallery.id, id)).limit(1);
         if (!existing) throw new NotFoundError('Gallery item not found.');
 
         if (!authReq.user!.isSuperadmin && existing.submittedById !== adminId) {
@@ -130,7 +130,7 @@ export const approveGalleryItem = async (req: Request, res: Response) => {
         const [item] = await db.update(gallery)
             .set({ status: 'approved', reviewedById: authReq.user!.id, rejectionReason: null })
             .where(eq(gallery.id, id))
-            .output();
+            .returning();
         ok(res, item, 'Item approved and published.');
     } catch (error) {
         handleError(res, error);
@@ -145,7 +145,7 @@ export const rejectGalleryItem = async (req: Request, res: Response) => {
         const [item] = await db.update(gallery)
             .set({ status: 'rejected', reviewedById: authReq.user!.id, rejectionReason: reason || null })
             .where(eq(gallery.id, id))
-            .output();
+            .returning();
         ok(res, item, 'Item rejected.');
     } catch (error) {
         handleError(res, error);

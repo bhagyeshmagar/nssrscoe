@@ -8,6 +8,7 @@ import { AuthRequest, getAdminId } from '../middleware/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { ConflictError, NotFoundError, UnauthorizedError, AppError, ValidationError } from '../lib/errors';
 import { sendVolunteeringPassEmail } from '../services/emailService';
+import { isPgUniqueViolation } from '../db/pgErrors';
 import { z } from 'zod';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -43,8 +44,9 @@ export const createRegistration = asyncHandler(async (req: Request, res: Respons
     // data-integrity problem.
     const [existingReg] = await db
         .select({ id: eventRegistrations.id })
-        .top(1).from(eventRegistrations)
-        .where(and(eq(eventRegistrations.eventId, data.eventId), eq(eventRegistrations.email, data.email)));
+        .from(eventRegistrations)
+        .where(and(eq(eventRegistrations.eventId, data.eventId), eq(eventRegistrations.email, data.email)))
+        .limit(1);
 
     if (existingReg) {
         throw new ConflictError('You have already registered for this event.');
@@ -52,18 +54,27 @@ export const createRegistration = asyncHandler(async (req: Request, res: Respons
 
     // UUID v7 is time-ordered and globally unique — no collision loop needed.
     const visitorPassId = uuidv7();
-    const [inserted] = await db
-        .insert(eventRegistrations)
-        .output().values({
-            eventId: data.eventId,
-            name: data.name,
-            email: data.email,
-            phone: data.phone,
-            department: data.department,
-            year: data.year,
-            visitorPassId,
-            status: 'pending',
-        });
+    let inserted;
+    try {
+        [inserted] = await db
+            .insert(eventRegistrations)
+            .values({
+                eventId: data.eventId,
+                name: data.name,
+                email: data.email,
+                phone: data.phone,
+                department: data.department,
+                year: data.year,
+                visitorPassId,
+                status: 'pending',
+            })
+            .returning();
+    } catch (err) {
+        if (isPgUniqueViolation(err)) {
+            throw new ConflictError('You have already registered for this event.');
+        }
+        throw err;
+    }
 
     if (!inserted) {
         throw new ConflictError('Registration could not be saved. Please try again.');
@@ -132,8 +143,8 @@ export const getRegistrationsByEventId = asyncHandler(async (req: Request, res: 
         .from(eventRegistrations)
         .where(eq(eventRegistrations.eventId, eventId))
         .orderBy(eventRegistrations.id)
-        .offset(offset)
-        .fetch(limit);
+        .limit(limit)
+        .offset(offset);
 
     paginated(res, results, { page, limit, total, totalPages });
 });
@@ -153,7 +164,7 @@ export const approveRegistration = asyncHandler(async (req: Request, res: Respon
         .update(eventRegistrations)
         .set({ status: 'approved', approvedAt: new Date(), approvedById: adminId })
         .where(and(eq(eventRegistrations.id, id), eq(eventRegistrations.status, 'pending')))
-        .output();
+        .returning();
 
     if (!updated) {
         throw new ConflictError('Registration not found or not in a pending state.');
@@ -167,8 +178,9 @@ export const approveRegistration = asyncHandler(async (req: Request, res: Respon
 
     const [event] = await db
         .select()
-        .top(1).from(events)
-        .where(eq(events.id, updated.eventId));
+        .from(events)
+        .where(eq(events.id, updated.eventId))
+        .limit(1);
 
     if (!event) throw new NotFoundError('Associated event not found.');
 
@@ -204,7 +216,7 @@ export const rejectRegistration = asyncHandler(async (req: Request, res: Respons
         .update(eventRegistrations)
         .set({ status: 'rejected' })
         .where(and(eq(eventRegistrations.id, id), eq(eventRegistrations.status, 'pending')))
-        .output();
+        .returning();
 
     if (!updated) {
         throw new ConflictError('Registration not found or not in a pending state.');
@@ -228,7 +240,7 @@ export const toggleAttendance = asyncHandler(async (req: Request, res: Response)
         .update(eventRegistrations)
         .set({ hasAttended })
         .where(and(eq(eventRegistrations.id, id), eq(eventRegistrations.status, 'approved')))
-        .output();
+        .returning();
 
     if (!updated) {
         throw new ConflictError('Registration not found or not approved (attendance can only be set for approved registrations).');

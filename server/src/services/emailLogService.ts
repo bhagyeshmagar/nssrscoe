@@ -34,8 +34,8 @@ export const getEmailLogs = async (filters: EmailLogFilters = {}) => {
         .from(emailLogs)
         .where(whereClause)
         .orderBy(desc(emailLogs.sentAt))
-        .offset(offset)
-        .fetch(limit);
+        .limit(limit)
+        .offset(offset);
 
     const [{ total }] = await db
         .select({ total: count() })
@@ -72,9 +72,9 @@ export const getEmailStats = async () => {
     // Recent 5 logs
     const recent = await db
         .select()
-        .top(5)
         .from(emailLogs)
-        .orderBy(desc(emailLogs.sentAt));
+        .orderBy(desc(emailLogs.sentAt))
+        .limit(5);
 
     return {
         total: totalSent + totalFailed,

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { toast } from 'react-hot-toast';
 import { useFlash } from './Shared';
 import { useProfile, useUpdateProfile } from '../../hooks/useAdmins';
 
@@ -6,33 +7,49 @@ export const ProfileTab = () => {
     const { data: profile, isLoading: loading } = useProfile();
     const { mutateAsync: updateProfile, isPending: isSubmitting } = useUpdateProfile();
     
-    const [form, setForm] = useState({ username: '', password: '' });
+    const [form, setForm] = useState({ username: '', password: '', confirmPassword: '' });
     const { msg, flash } = useFlash();
 
     useEffect(() => {
         if (profile) {
-            setForm({ username: profile.username, password: '' });
+            setForm({ username: profile.username, password: '', confirmPassword: '' });
         }
     }, [profile]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         
-        if (form.password && form.password.length < 6) {
-            flash('err', 'Password must be at least 6 characters');
-            return;
+        if (form.password) {
+            if (form.password.length < 8) {
+                flash('err', 'Password must be at least 8 characters');
+                return;
+            }
+            if (form.password !== form.confirmPassword) {
+                flash('err', 'Passwords do not match');
+                return;
+            }
         }
 
-        if (form.password && !confirm('Are you sure you want to change your password? You will need to use it on your next login.')) {
-            return;
+        const payload: { username: string; password?: string } = {
+            username: form.username.trim(),
+        };
+        if (form.password) {
+            payload.password = form.password;
         }
 
         try {
-            await updateProfile(form);
-            flash('ok', 'Profile updated successfully');
-            setForm(prev => ({ ...prev, password: '' }));
+            await updateProfile(payload);
+            const successMsg = form.password
+                ? 'Profile and password updated successfully. Use your new password on your next login.'
+                : 'Profile updated successfully';
+            flash('ok', successMsg);
+            toast.success(successMsg);
+            setForm(prev => ({ ...prev, password: '', confirmPassword: '' }));
         } catch (err: any) {
-            flash('err', err.response?.data?.message || 'Error updating profile');
+            const firstIssue = err.response?.data?.issues?.[0]?.message;
+            const errMsg = firstIssue || err.response?.data?.message || 'Error updating profile';
+            flash('err', errMsg);
+            toast.error(errMsg);
         }
     };
 
@@ -51,13 +68,42 @@ export const ProfileTab = () => {
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div>
                         <label className="block text-sm text-gray-600 mb-1">Username (Email)</label>
-                        <input required type="email" value={form.username} onChange={e => setForm({ ...form, username: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                        <input
+                            required
+                            type="email"
+                            value={form.username}
+                            onChange={e => setForm({ ...form, username: e.target.value })}
+                            className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                     </div>
                     <div>
-                        <label className="block text-sm text-gray-600 mb-1">New Password (Leave blank to keep current)</label>
-                        <input type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+                        <label className="block text-sm text-gray-600 mb-1">New Password (Min 8 characters, leave blank to keep current)</label>
+                        <input
+                            type="password"
+                            value={form.password}
+                            onChange={e => setForm({ ...form, password: e.target.value })}
+                            placeholder="Enter new password"
+                            className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                     </div>
-                    <button type="submit" disabled={isSubmitting} className="bg-blue-600 text-white px-5 py-2 rounded-lg hover:bg-blue-700 text-sm font-medium disabled:opacity-50">
+                    {form.password && (
+                        <div>
+                            <label className="block text-sm text-gray-600 mb-1">Confirm New Password</label>
+                            <input
+                                required
+                                type="password"
+                                value={form.confirmPassword}
+                                onChange={e => setForm({ ...form, confirmPassword: e.target.value })}
+                                placeholder="Re-enter new password"
+                                className="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                        </div>
+                    )}
+                    <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        className="bg-blue-600 text-white px-5 py-2 rounded-lg hover:bg-blue-700 text-sm font-medium disabled:opacity-50"
+                    >
                         {isSubmitting ? 'Updating...' : 'Update Profile'}
                     </button>
                 </form>

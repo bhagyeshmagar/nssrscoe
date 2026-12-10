@@ -25,8 +25,9 @@ export const login = async (req: Request, res: Response) => {
 
     try {
         // Check admin table first (admins log in with their username)
-        const [admin] = await db.select().top(1).from(admins)
-            .where(eq(admins.username, normalizedEmail));
+        const [admin] = await db.select().from(admins)
+            .where(eq(admins.username, normalizedEmail))
+            .limit(1);
 
         if (admin) {
             const validPassword = await bcrypt.compare(password, admin.passwordHash);

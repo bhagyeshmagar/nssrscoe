@@ -1,0 +1,24 @@
+{
+  "name": "nss-rscoe",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "build:frontend": "npm run build --workspace=client",
+    "build:server": "npm run build --workspace=server",
+    "build": "npm run build:frontend && npm run build:server",
+    "lint": "npm run lint --workspace=client",
+    "dev": "node -e \"const fs=require('fs');if(!fs.existsSync('client/dist/index.html'))require('child_process').execSync('npm run build:frontend',{stdio:'inherit'})\" && npm run dev --workspace=server",
+    "start": "npm run start --workspace=server"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/lib-storage": "^3.1188.0",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "workbox-window": "^7.4.1"
+  }
+}

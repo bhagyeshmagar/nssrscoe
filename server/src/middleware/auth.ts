@@ -48,7 +48,7 @@ export const requireAdmin = async (req: Request, res: Response, next: NextFuncti
         return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'Admin access required.' });
     }
     try {
-        const [admin] = await db.select().top(1).from(admins).where(eq(admins.id, authReq.user.id));
+        const [admin] = await db.select().from(admins).where(eq(admins.id, authReq.user.id)).limit(1);
         if (!admin) {
             return res.status(403).json({ success: false, message: 'Admin account no longer exists.' });
         }
@@ -72,7 +72,7 @@ export const requireSuperAdmin = async (req: Request, res: Response, next: NextF
         return res.status(403).json({ success: false, message: 'Superadmin access required' });
     }
     try {
-        const [admin] = await db.select().top(1).from(admins).where(eq(admins.id, authReq.user.id));
+        const [admin] = await db.select().from(admins).where(eq(admins.id, authReq.user.id)).limit(1);
         if (!admin || !admin.isSuperadmin) {
             return res.status(403).json({ success: false, message: 'Superadmin access required' });
         }

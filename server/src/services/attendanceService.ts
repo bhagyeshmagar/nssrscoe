@@ -3,6 +3,7 @@ import { db } from '../db';
 import { attendanceSessions, attendanceRecords, volunteers, academicYears, events } from '../db/schema';
 import { NotFoundError, AYLockedError, ValidationError } from '../lib/errors';
 import { logAudit } from './auditService';
+import { acquireAdvisoryLock } from '../db/pgErrors';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -24,7 +25,7 @@ export interface AttendanceRecord {
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const requireUnlockedAY = async (ayId: number, tx: Tx | typeof db = db) => {
-    const [ay] = await tx.select().top(1).from(academicYears).where(eq(academicYears.id, ayId));
+    const [ay] = await tx.select().from(academicYears).where(eq(academicYears.id, ayId)).limit(1);
     if (!ay) throw new NotFoundError(`Academic year ${ayId} not found.`);
     if (ay.isLocked) throw new AYLockedError(ay.label);
     return ay;
@@ -33,8 +34,9 @@ const requireUnlockedAY = async (ayId: number, tx: Tx | typeof db = db) => {
 const findSession = async (sessionId: number, tx: Tx | typeof db = db) => {
     const [session] = await tx
         .select()
-        .top(1).from(attendanceSessions)
-        .where(eq(attendanceSessions.id, sessionId));
+        .from(attendanceSessions)
+        .where(eq(attendanceSessions.id, sessionId))
+        .limit(1);
     if (!session) throw new NotFoundError(`Attendance session ${sessionId} not found.`);
     return session;
 };
@@ -42,7 +44,7 @@ const findSession = async (sessionId: number, tx: Tx | typeof db = db) => {
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
 export const listSessions = async (ayId: number, filters: { eventId?: number } = {}) => {
-    const [ay] = await db.select({ id: academicYears.id }).top(1).from(academicYears).where(eq(academicYears.id, ayId));
+    const [ay] = await db.select({ id: academicYears.id }).from(academicYears).where(eq(academicYears.id, ayId)).limit(1);
     if (!ay) throw new NotFoundError(`Academic year ${ayId} not found.`);
 
     const conditions = [eq(attendanceSessions.academicYearId, ayId)];
@@ -56,18 +58,18 @@ export const createSession = async (ayId: number, input: CreateSessionInput, adm
         await requireUnlockedAY(ayId, tx);
 
         if (input.eventId) {
-            const [event] = await tx.select().top(1).from(events).where(eq(events.id, input.eventId));
+            const [event] = await tx.select().from(events).where(eq(events.id, input.eventId)).limit(1);
             if (!event) throw new NotFoundError(`Event ${input.eventId} not found.`);
         }
 
-        const [session] = await tx.insert(attendanceSessions).output().values({
+        const [session] = await tx.insert(attendanceSessions).values({
             academicYearId: ayId,
             title: input.title,
             date: new Date(input.date),
             description: input.description,
             eventId: input.eventId,
             createdById: adminId,
-        });
+        }).returning();
 
         await logAudit({
             action: 'attendance.session_create',
@@ -218,14 +220,15 @@ export const markAttendance = async (
 
 export const getEventAttendance = async (ayId: number, eventId: number) => {
     // 1. Ensure event exists
-    const [event] = await db.select().top(1).from(events).where(eq(events.id, eventId));
+    const [event] = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
     if (!event) throw new NotFoundError(`Event ${eventId} not found.`);
 
     // 2. Find associated session for this event in this AY
     const [session] = await db
         .select()
-        .top(1).from(attendanceSessions)
-        .where(and(eq(attendanceSessions.academicYearId, ayId), eq(attendanceSessions.eventId, eventId)));
+        .from(attendanceSessions)
+        .where(and(eq(attendanceSessions.academicYearId, ayId), eq(attendanceSessions.eventId, eventId)))
+        .limit(1);
 
     if (!session) {
         return { event, session: null, records: [] };
@@ -239,29 +242,30 @@ export const getEventAttendance = async (ayId: number, eventId: number) => {
 export const saveEventAttendance = async (ayId: number, eventId: number, records: AttendanceRecord[], adminId: number) => {
     return await db.transaction(async (tx) => {
         // Serialize concurrent requests to prevent duplicate sessions for the same event
-        await tx.execute(sql`EXEC sp_getapplock @Resource=${'ATT_EVENT_' + ayId + '_' + eventId}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000`);
+        await acquireAdvisoryLock(tx, `ATT_EVENT_${ayId}_${eventId}`);
 
         await requireUnlockedAY(ayId, tx);
 
-        const [event] = await tx.select().top(1).from(events).where(eq(events.id, eventId));
+        const [event] = await tx.select().from(events).where(eq(events.id, eventId)).limit(1);
         if (!event) throw new NotFoundError(`Event ${eventId} not found.`);
 
         // Find or create session (inside transaction to prevent TOCTOU)
         let [session] = await tx
             .select()
-            .top(1).from(attendanceSessions)
-            .where(and(eq(attendanceSessions.academicYearId, ayId), eq(attendanceSessions.eventId, eventId)));
+            .from(attendanceSessions)
+            .where(and(eq(attendanceSessions.academicYearId, ayId), eq(attendanceSessions.eventId, eventId)))
+            .limit(1);
 
         if (!session) {
             const eventDate = typeof event.date === 'string' ? new Date(event.date) : event.date;
-            [session] = await tx.insert(attendanceSessions).output().values({
+            [session] = await tx.insert(attendanceSessions).values({
                 academicYearId: ayId,
                 eventId: eventId,
                 title: event.title,
                 date: eventDate,
                 description: `Auto-created session for event: ${event.title}`,
                 createdById: adminId,
-            });
+            }).returning();
 
             await logAudit({
                 action: 'attendance.session_create',
@@ -280,7 +284,7 @@ export const saveEventAttendance = async (ayId: number, eventId: number, records
 // ── Summary ───────────────────────────────────────────────────────────────────
 
 export const getAYAttendanceSummary = async (ayId: number) => {
-    const [ay] = await db.select({ id: academicYears.id }).top(1).from(academicYears).where(eq(academicYears.id, ayId));
+    const [ay] = await db.select({ id: academicYears.id }).from(academicYears).where(eq(academicYears.id, ayId)).limit(1);
     if (!ay) throw new NotFoundError(`Academic year ${ayId} not found.`);
 
     const sessionCount = await db.select({ n: count() }).from(attendanceSessions).where(eq(attendanceSessions.academicYearId, ayId));
@@ -318,7 +322,7 @@ export const getAYAttendanceSummary = async (ayId: number) => {
 };
 
 export const getVolunteerAttendance = async (ayId: number, volunteerId: number) => {
-    const [vol] = await db.select().top(1).from(volunteers).where(eq(volunteers.id, volunteerId));
+    const [vol] = await db.select().from(volunteers).where(eq(volunteers.id, volunteerId)).limit(1);
     if (!vol) throw new NotFoundError(`Volunteer ${volunteerId} not found.`);
 
     return db

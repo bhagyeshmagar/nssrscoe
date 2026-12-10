@@ -41,19 +41,22 @@ export const sendEmail = async ({ to, subject, html, attachments }: SendEmailOpt
 
     // 1. Try Resend
     if (resend) {
+        const formattedFrom = fromEmail.includes('<') ? fromEmail.trim() : `NSS <${fromEmail.trim()}>`;
         const resendAttachments = attachments?.map(a => ({
             filename: a.filename,
             content: a.content,
         }));
         const { data, error } = await resend.emails.send({
-            from: `NSS <${fromEmail}>`,
+            from: formattedFrom,
             to: recipients,
             subject,
             html,
             ...(resendAttachments && { attachments: resendAttachments }),
         });
-        if (error) throw error;
-        return data;
+        if (!error) return data;
+        // Fall through to Gmail if configured; otherwise surface the Resend error
+        if (!gmailTransporter) throw error;
+        console.warn('[emailService] Resend rejected email, falling back to Gmail:', error.message);
     }
 
     // 2. Try Gmail / Nodemailer
@@ -136,7 +139,7 @@ export const sendAndLog = async (opts: SendEmailOptions & { emailType: string; r
     } catch (err: any) {
         status = 'failed';
         errorMessage = err?.message ?? String(err);
-        console.error(`[${opts.emailType}] Failed:`, err);
+        console.warn(`[email:${opts.emailType}] Delivery skipped/failed (${err?.name || 'error'}): ${errorMessage}`);
     }
     
     // We assume single recipient string for logging based on existing codebase
