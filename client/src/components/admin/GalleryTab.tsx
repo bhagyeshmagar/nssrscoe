@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { uploadAPI } from '../../services/api';
 import type { GalleryData } from '../../services/api';
 import ImageCropperModal from '../common/ImageCropperModal';
+import VideoEmbedPlayer from '../common/VideoEmbedPlayer';
+import { parseExternalVideoLink } from '../../utils/videoEmbed';
 import { useFlash } from './Shared';
 import {
     useGallery, useCreateGalleryItem, useUpdateGalleryItem,
@@ -11,8 +13,8 @@ import {
 export type GalleryItem = GalleryData & { id: number; createdAt?: string; };
 
 const statusBadge = (status?: string) => {
-    if (status === 'pending') return <span className="absolute top-1 left-1 bg-yellow-500 text-white text-xs px-1.5 py-0.5 rounded z-10 shadow">Pending</span>;
-    if (status === 'rejected') return <span className="absolute top-1 left-1 bg-red-600 text-white text-xs px-1.5 py-0.5 rounded z-10 shadow">Rejected</span>;
+    if (status === 'pending') return <span className="absolute top-2 left-2 bg-yellow-500 text-white text-xs px-1.5 py-0.5 rounded z-10 shadow">Pending</span>;
+    if (status === 'rejected') return <span className="absolute top-2 left-2 bg-red-600 text-white text-xs px-1.5 py-0.5 rounded z-10 shadow">Rejected</span>;
     return null;
 };
 
@@ -22,14 +24,14 @@ const PendingGalleryApprovals = ({ items, onApprove, onReject, actionId }: { ite
     return (
         <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 mb-6 shadow-sm">
             <h3 className="font-semibold text-yellow-800 mb-3">Pending Approval ({pending.length})</h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                 {pending.map(item => (
                     <div key={item.id} className="bg-white rounded-lg border shadow-sm p-3 flex flex-col">
-                        <div className="relative aspect-video bg-gray-100 rounded overflow-hidden mb-2">
+                        <div className="relative bg-gray-100 rounded overflow-hidden mb-2">
                             {item.type === 'video' ? (
-                                <video src={uploadAPI.getFullUrl(item.url)} controls className="w-full h-full object-cover" />
+                                <VideoEmbedPlayer url={item.url} title={item.title || 'Pending video'} compact />
                             ) : (
-                                <img src={uploadAPI.getFullUrl(item.url)} className="w-full h-full object-cover" />
+                                <img src={uploadAPI.getFullUrl(item.url)} alt={item.title || 'Pending image'} className="w-full aspect-video object-cover" />
                             )}
                         </div>
                         <p className="text-sm font-medium text-gray-800 truncate" title={item.title || item.description}>{item.title || item.description || 'Untitled'}</p>
@@ -72,7 +74,7 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
     useEffect(() => {
         if (editingItem) {
             setFormData({ title: editingItem.title, description: editingItem.description || '', url: editingItem.url, type: editingItem.type });
-            setFilePreview(uploadAPI.getFullUrl(editingItem.url));
+            setFilePreview(editingItem.type === 'video' ? editingItem.url : uploadAPI.getFullUrl(editingItem.url));
             setUploadMediaType(editingItem.type || 'image');
             setShowForm(true);
         }
@@ -87,21 +89,20 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
         };
     }, [filePreview]);
 
+    const parsedVideoLink = uploadMediaType === 'video' && formData.url
+        ? parseExternalVideoLink(formData.url)
+        : null;
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (file) {
-            if (uploadMediaType === 'image') {
-                const reader = new FileReader();
-                reader.onload = () => {
-                    setCropImageSrc(reader.result as string);
-                    setCropModalOpen(true);
-                };
-                reader.readAsDataURL(file);
-                e.target.value = '';
-            } else {
-                setSelectedFile(file);
-                setFilePreview(URL.createObjectURL(file));
-            }
+            const reader = new FileReader();
+            reader.onload = () => {
+                setCropImageSrc(reader.result as string);
+                setCropModalOpen(true);
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
         }
     };
 
@@ -115,17 +116,27 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
         e.preventDefault();
         setUploading(true);
         try {
-            let url = formData.url;
+            let url = (formData.url || '').trim();
 
-            if (selectedFile) {
-                const uploadResult = await uploadAPI.uploadFile(selectedFile);
-                url = uploadResult.url;
-            }
+            if (uploadMediaType === 'video') {
+                const parsed = parseExternalVideoLink(url);
+                if (!parsed) {
+                    flash('err', 'Please paste a valid YouTube video/Shorts or Instagram Reel/Post link.');
+                    setUploading(false);
+                    return;
+                }
+                url = parsed.canonicalUrl;
+            } else {
+                if (selectedFile) {
+                    const uploadResult = await uploadAPI.uploadFile(selectedFile);
+                    url = uploadResult.url;
+                }
 
-            if (!url) {
-                flash('err', 'Please select a file to upload');
-                setUploading(false);
-                return;
+                if (!url) {
+                    flash('err', 'Please select an image to upload');
+                    setUploading(false);
+                    return;
+                }
             }
 
             const galleryData = { ...formData, url, type: uploadMediaType } as GalleryData;
@@ -137,8 +148,7 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
             }
             resetForm();
         } catch (error: any) {
-            console.error("Gallery Submission Error:", error);
-            // Check if the error came from the upload step (AxiosError)
+            console.error('Gallery Submission Error:', error);
             if (error.response?.data?.message) {
                 flash('err', error.response.data.message);
             } else {
@@ -153,7 +163,7 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
             setActionId(id);
             try {
                 await deleteGalleryItem.mutateAsync(id);
-            } catch (error) {
+            } catch {
                 // Toast handles the error display
             }
             setActionId(null);
@@ -164,7 +174,7 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
         setActionId(id);
         try {
             await approveGalleryItem.mutateAsync(id);
-        } catch (e: any) {
+        } catch {
             // Toast handles error
         } finally {
             setActionId(null);
@@ -175,7 +185,7 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
         setActionId(id);
         try {
             await rejectGalleryItem.mutateAsync({ id, reason });
-        } catch (e: any) {
+        } catch {
             // Toast handles error
         } finally {
             setActionId(null);
@@ -219,11 +229,12 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
                         onClick={() => {
                             resetForm();
                             setUploadMediaType('video');
+                            setActiveMediaTab('videos');
                             setShowForm(true);
                         }}
                         className="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700"
                     >
-                        Add Video
+                        Add Video Link
                     </button>
                 </div>
             </div>
@@ -236,62 +247,101 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
                 <div className="bg-white p-6 rounded-lg shadow mb-6 border-l-4 border-l-nss-blue">
                     <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
                         {uploadMediaType === 'video' ? '🎥' : '📷'}
-                        {editingItem ? `Edit ${uploadMediaType === 'video' ? 'Video' : 'Image'}` : `Add New ${uploadMediaType === 'video' ? 'Video' : 'Image'}`}
+                        {editingItem ? `Edit ${uploadMediaType === 'video' ? 'Video Link' : 'Image'}` : `Add New ${uploadMediaType === 'video' ? 'YouTube / Instagram Video' : 'Image'}`}
                     </h3>
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Title </label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
                             <input
                                 type="text"
                                 placeholder={`Enter ${uploadMediaType} title`}
-                                value={formData.title}
+                                value={formData.title || ''}
                                 onChange={e => setFormData({ ...formData, title: e.target.value })}
                                 className="border rounded px-3 py-2 w-full"
                             />
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Description </label>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
                             <textarea
                                 placeholder="Enter description/caption..."
-                                value={formData.description}
+                                value={formData.description || ''}
                                 onChange={e => setFormData({ ...formData, description: e.target.value })}
                                 className="border rounded px-3 py-2 w-full h-24"
                             />
                         </div>
 
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">
-                                Upload {uploadMediaType === 'video' ? 'Video' : 'Image'} *
-                            </label>
-                            <input
-                                type="file"
-                                accept={uploadMediaType === 'video' ? 'video/*' : 'image/*'}
-                                onChange={handleFileChange}
-                                className="border rounded px-3 py-2 w-full"
-                            />
-                            <p className="text-xs text-gray-500 mt-1">
-                                {uploadMediaType === 'video'
-                                    ? 'Supported: MP4, WebM, MOV (max 100MB). Videos will be shown on public Videos page.'
-                                    : 'Supported: JPG, PNG, GIF, WebP (max 10MB)'
-                                }
-                            </p>
-                        </div>
-
-                        {filePreview && (
-                            <div className="mt-2">
-                                <p className="text-sm text-gray-500 mb-1">Preview:</p>
-                                {uploadMediaType === 'video' ? (
-                                    <video src={filePreview} controls className="h-40 w-auto rounded border" />
-                                ) : (
-                                    <img src={filePreview} alt="Preview" className="h-40 w-auto object-cover rounded border" />
+                        {uploadMediaType === 'video' ? (
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">
+                                    YouTube or Instagram Link *
+                                </label>
+                                <input
+                                    type="url"
+                                    required
+                                    placeholder="https://www.youtube.com/watch?v=... or https://www.instagram.com/reel/..."
+                                    value={formData.url || ''}
+                                    onChange={e => setFormData({ ...formData, url: e.target.value })}
+                                    className="border rounded px-3 py-2 w-full"
+                                />
+                                <p className="text-xs text-gray-500 mt-1">
+                                    Supports YouTube videos, YouTube Shorts, and Instagram Reels/Posts. Streams directly on the Videos page with zero storage cost.
+                                </p>
+                                {formData.url && !parsedVideoLink && (
+                                    <p className="text-xs text-red-600 mt-1">
+                                        Invalid link. Paste a full YouTube (youtube.com / youtu.be) or Instagram (instagram.com/reel/ or /p/) URL.
+                                    </p>
+                                )}
+                                {parsedVideoLink && (
+                                    <div className="mt-3 max-w-md">
+                                        <p className="text-xs font-medium text-green-700 mb-1.5">
+                                            Detected: {parsedVideoLink.label} — Live Inline Preview
+                                        </p>
+                                        <div className="rounded-lg overflow-hidden border bg-black">
+                                            <VideoEmbedPlayer
+                                                key={parsedVideoLink.canonicalUrl}
+                                                url={parsedVideoLink.canonicalUrl}
+                                                title={formData.title || 'Video Preview'}
+                                                eager
+                                                compact
+                                            />
+                                        </div>
+                                    </div>
                                 )}
                             </div>
+                        ) : (
+                            <>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                                        Upload Image *
+                                    </label>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={handleFileChange}
+                                        className="border rounded px-3 py-2 w-full"
+                                    />
+                                    <p className="text-xs text-gray-500 mt-1">
+                                        Supported: JPG, PNG, GIF, WebP (max 10MB)
+                                    </p>
+                                </div>
+
+                                {filePreview && (
+                                    <div className="mt-2">
+                                        <p className="text-sm text-gray-500 mb-1">Preview:</p>
+                                        <img src={filePreview} alt="Preview" className="h-40 w-auto object-cover rounded border" />
+                                    </div>
+                                )}
+                            </>
                         )}
 
                         <div className="flex gap-2">
-                            <button type="submit" disabled={uploading} className="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600 disabled:bg-gray-400">
-                                {uploading ? 'Uploading...' : 'Save'}
+                            <button
+                                type="submit"
+                                disabled={uploading || (uploadMediaType === 'video' && !parsedVideoLink)}
+                                className="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600 disabled:bg-gray-400"
+                            >
+                                {uploading ? 'Saving...' : 'Save'}
                             </button>
                             <button type="button" onClick={resetForm} className="bg-gray-300 px-4 py-2 rounded hover:bg-gray-400">Cancel</button>
                         </div>
@@ -347,31 +397,32 @@ export const GalleryTab = ({ isSuperadmin }: { isSuperadmin?: boolean }) => {
             )}
 
             {activeMediaTab === 'videos' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-start">
                     {videos.map((item) => (
-                        <div key={item.id} className="relative group bg-black rounded-lg overflow-hidden">
+                        <div key={item.id} className="relative bg-gray-900 rounded-lg overflow-hidden shadow">
                             {statusBadge(item.status)}
-                            <video
-                                src={uploadAPI.getFullUrl(item.url)}
-                                className="w-full aspect-video object-cover"
-                                controls
+                            <VideoEmbedPlayer
+                                url={item.url}
+                                title={item.title || 'NSS Video'}
+                                compact
                             />
-                            <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition">
-                                <button onClick={() => setEditingItem(item)} disabled={actionId === item.id} className="bg-blue-500 text-white px-2 py-1 rounded text-sm disabled:opacity-50">Edit</button>
-                                <button onClick={() => handleDelete(item.id)} disabled={actionId === item.id} className="bg-red-500 text-white px-2 py-1 rounded text-sm disabled:opacity-50">Delete</button>
-                            </div>
-                            {item.title && (
-                                <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black to-transparent p-3">
-                                    <p className="text-white font-medium truncate">{item.title}</p>
+                            <div className="p-3 flex items-center justify-between gap-2 bg-gray-900">
+                                <div className="min-w-0">
+                                    <p className="text-white font-medium text-sm truncate">{item.title || 'Untitled Video'}</p>
+                                    <p className="text-gray-400 text-xs truncate">{item.url}</p>
                                 </div>
-                            )}
+                                <div className="flex gap-1.5 shrink-0">
+                                    <button onClick={() => setEditingItem(item)} disabled={actionId === item.id} className="bg-blue-500 hover:bg-blue-600 text-white px-2.5 py-1 rounded text-xs font-medium disabled:opacity-50">Edit</button>
+                                    <button onClick={() => handleDelete(item.id)} disabled={actionId === item.id} className="bg-red-500 hover:bg-red-600 text-white px-2.5 py-1 rounded text-xs font-medium disabled:opacity-50">Delete</button>
+                                </div>
+                            </div>
                         </div>
                     ))}
                     {videos.length === 0 && (
                         <div className="col-span-full text-center py-12 text-gray-500">
                             <span className="text-4xl block mb-2">🎥</span>
-                            No videos uploaded yet. Click "Add Video" to get started.
-                            <p className="text-sm mt-1">Uploaded videos will appear on the public Videos page.</p>
+                            No videos linked yet. Click "Add Video Link" to paste a YouTube or Instagram link.
+                            <p className="text-sm mt-1">Linked videos stream directly on the public Videos page with zero storage cost.</p>
                         </div>
                     )}
                 </div>

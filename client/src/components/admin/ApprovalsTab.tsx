@@ -8,6 +8,7 @@ import { Check, X, Calendar, Image as ImageIcon, AlertCircle, Lightbulb, ImagePl
 import toast from 'react-hot-toast';
 import type { UseMutationResult } from '@tanstack/react-query';
 import { uploadAPI } from '../../services/api';
+import VideoEmbedPlayer from '../common/VideoEmbedPlayer';
 import type { EventData, SliderImageData, GalleryItem } from '../../services/api';
 import type { InnovativeIdea } from '../../types/innovativeIdea';
 
@@ -292,14 +293,14 @@ export const ApprovalsTab = () => {
                         galleryItems.map((item: GalleryItem) => (
                             <Card key={item.id} className="overflow-hidden shadow-sm flex flex-col">
                                 <div className="flex flex-col sm:flex-row p-6 gap-6">
-                                    <div className="w-full sm:w-64 h-32 rounded-lg bg-gray-100 overflow-hidden shrink-0">
+                                    <div className="w-full sm:w-64 rounded-lg bg-gray-100 overflow-hidden shrink-0">
                                         {item.type === 'video' ? (
-                                            <video src={uploadAPI.getFullUrl(item.url)} className="w-full h-full object-cover" controls />
+                                            <VideoEmbedPlayer url={item.url} title={item.title || 'Pending Video'} compact />
                                         ) : (
                                             <img 
                                                 src={uploadAPI.getFullUrl(item.url)} 
                                                 alt="Gallery Preview" 
-                                                className="w-full h-full object-cover" 
+                                                className="w-full h-32 object-cover" 
                                                 onError={(e) => { (e.target as HTMLImageElement).src = 'https://placehold.co/600x400/f3f4f6/a1a1aa?text=Image+Not+Found'; }}
                                             />
                                         )}

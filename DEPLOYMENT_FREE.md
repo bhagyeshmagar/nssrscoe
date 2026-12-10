@@ -7,7 +7,8 @@ This architecture runs the NSS RSCOE web application at **₹0/month** with **~1
 | **Frontend (React PWA)** | Cloudflare Pages | Global CDN (Mumbai, Pune, Delhi, Chennai edge) | Unlimited bandwidth & requests |
 | **Backend API + Socket.IO** | Render Free Web Service | Singapore | 750 hrs/month (auto-deploys from GitHub) |
 | **PostgreSQL Database** | Neon Free *(or Supabase Mumbai)* | Singapore *(or Mumbai)* | **1 GB** PG storage (Neon) / 500 MB (Supabase) |
-| **Images, Videos & PDFs** | Cloudflare R2 | Automatic / APAC | **10 GB** storage + **0 egress fees** |
+| **Images & PDFs** | Cloudflare R2 | Automatic / APAC | **10 GB** storage + **0 egress fees** |
+| **Videos & Reels** | YouTube & Instagram Direct Embed | Platform CDNs | **Unlimited / ₹0** (0 bytes stored on R2) |
 
 ---
 
@@ -48,7 +49,7 @@ This architecture runs the NSS RSCOE web application at **₹0/month** with **~1
 5. Deploy! On startup, `start:prod` automatically pushes the PostgreSQL schema (`drizzle-kit push --force`), runs the idempotent seed script (`seedAll.ts`) to create initial admin accounts, roles, and the `2025-26` academic year, and boots the server.
 6. Verify deployment by opening `https://<your-render-service>.onrender.com/api/health` — it should return:
    ```json
-   { "status": "ok", "database": "connected", "storage": "r2", "uptime": 12 }
+   { "status": "ok", "database": "postgres", "storage": "r2", "uptime": 12 }
    ```
 
 ---

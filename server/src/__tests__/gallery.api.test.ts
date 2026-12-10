@@ -59,6 +59,62 @@ describe('Gallery API Integration Tests', () => {
             expect(res.body.success).toBe(true);
             expect(res.body.data.title).toBe('New Photo');
         });
+
+        it('should accept valid YouTube and Instagram video links', async () => {
+            const ytItem = {
+                title: 'NSS Camp Highlights',
+                url: 'https://youtu.be/dQw4w9WgXcQ?si=test',
+                type: 'video',
+                description: 'Highlights',
+            };
+            const mockReturning = vi.fn().mockResolvedValue([{
+                id: 3,
+                ...ytItem,
+                url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            }]);
+            const mockValues = vi.fn().mockReturnValue({ returning: mockReturning });
+            (db.insert as any) = vi.fn().mockReturnValue({ values: mockValues });
+
+            const ytRes = await request(app)
+                .post('/api/gallery')
+                .set('Authorization', 'Bearer fake-token')
+                .send(ytItem);
+
+            expect(ytRes.status).toBe(201);
+            expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({
+                url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                type: 'video',
+            }));
+
+            const igRes = await request(app)
+                .post('/api/gallery')
+                .set('Authorization', 'Bearer fake-token')
+                .send({
+                    title: 'NSS Reel',
+                    url: 'https://www.instagram.com/reel/CxYz123AbCd/?igsh=123',
+                    type: 'video',
+                });
+
+            expect(igRes.status).toBe(201);
+            expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({
+                url: 'https://www.instagram.com/reel/CxYz123AbCd/',
+                type: 'video',
+            }));
+        });
+
+        it('should reject non-YouTube/Instagram links for videos', async () => {
+            const res = await request(app)
+                .post('/api/gallery')
+                .set('Authorization', 'Bearer fake-token')
+                .send({
+                    title: 'Bad Video',
+                    url: 'https://evil.example.com/video.mp4',
+                    type: 'video',
+                });
+
+            expect(res.status).toBe(400);
+            expect(res.body.success).toBe(false);
+        });
     });
 
     describe('DELETE /api/gallery/:id', () => {
