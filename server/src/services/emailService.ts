@@ -1,5 +1,6 @@
+import '../config/env';
 import { Resend } from 'resend';
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
 import dns from 'dns';
 import * as XLSX from 'xlsx';
 import { db } from '../db';
@@ -8,24 +9,92 @@ import { emailLogs } from '../db/schema';
 // Force IPv4 resolution to prevent ENETUNREACH errors on IPv6-disabled hosts (like Render)
 dns.setDefaultResultOrder('ipv4first');
 
-// ─── Resend (if API key is set) ───────────────────────────────────────────────
-const resendApiKey = process.env.RESEND_API_KEY;
-const resend = resendApiKey ? new Resend(resendApiKey) : null;
-const fromEmail = process.env.EMAIL_FROM || 'onboarding@resend.dev';
+const DEFAULT_SENDER_NAME = 'NSS JSPM RSCOE';
 
-// ─── Nodemailer / Gmail (free) ─────────────────────────────────────────────────
-const gmailTransporter =
-    process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD
-        ? nodemailer.createTransport({
-              host: 'smtp.gmail.com',
-              port: 465,
-              secure: true,
-              auth: {
-                  user: process.env.GMAIL_USER,
-                  pass: process.env.GMAIL_APP_PASSWORD,
-              },
-          })
-        : null;
+// ─── Gmail over HTTPS (Google Apps Script Web App — works on Render Free) ────
+const sendViaGmailWebhook = async (
+    webhookUrl: string,
+    opts: {
+        to: string[];
+        subject: string;
+        html: string;
+        attachments?: { filename: string; content: Buffer; contentType: string }[];
+    }
+): Promise<{ id: string }> => {
+    const secret = process.env.GMAIL_WEBHOOK_SECRET?.trim();
+    const senderName = process.env.GMAIL_SENDER_NAME?.trim() || DEFAULT_SENDER_NAME;
+
+    const payload = {
+        ...(secret ? { secret } : {}),
+        to: opts.to.join(', '),
+        subject: opts.subject,
+        html: opts.html,
+        senderName,
+        ...(opts.attachments?.length
+            ? {
+                  attachments: opts.attachments.map((a) => ({
+                      filename: a.filename,
+                      contentType: a.contentType,
+                      contentBase64: a.content.toString('base64'),
+                  })),
+              }
+            : {}),
+    };
+
+    const response = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15_000),
+    });
+
+    const rawText = await response.text();
+    if (!response.ok) {
+        throw new Error(`Gmail webhook HTTP ${response.status}: ${rawText.slice(0, 200)}`);
+    }
+
+    let parsed: { status?: string; success?: boolean; id?: string; message?: string };
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        const hint = rawText.trimStart().startsWith('<')
+            ? ' (received HTML — verify Apps Script Web App access is set to "Anyone")'
+            : '';
+        throw new Error(`Gmail webhook returned invalid JSON${hint}`);
+    }
+
+    if (parsed.status === 'error' || parsed.success === false) {
+        throw new Error(parsed.message || 'Gmail webhook returned an error');
+    }
+
+    return { id: parsed.id || 'gmail-webhook' };
+};
+
+// ─── Nodemailer / Gmail SMTP (local / hosts allowing outbound port 465) ────────
+let cachedSmtpKey = '';
+let cachedTransporter: Transporter | null = null;
+
+const getGmailTransporter = (): Transporter | null => {
+    const user = process.env.GMAIL_USER?.trim();
+    const pass = process.env.GMAIL_APP_PASSWORD?.trim();
+    if (!user || !pass) return null;
+
+    const key = `${user}\0${pass}`;
+    if (!cachedTransporter || cachedSmtpKey !== key) {
+        cachedSmtpKey = key;
+        cachedTransporter = nodemailer.createTransport({
+            host: 'smtp.gmail.com',
+            port: 465,
+            secure: true,
+            connectionTimeout: 10_000,
+            greetingTimeout: 10_000,
+            socketTimeout: 15_000,
+            auth: { user, pass },
+        });
+    }
+    return cachedTransporter;
+};
 
 // ─── Core send helper ─────────────────────────────────────────────────────────
 
@@ -39,8 +108,40 @@ interface SendEmailOptions {
 export const sendEmail = async ({ to, subject, html, attachments }: SendEmailOptions) => {
     const recipients = Array.isArray(to) ? to : [to];
 
-    // 1. Try Resend
-    if (resend) {
+    // 1. Try Gmail over HTTPS (Google Apps Script Web App — port 443, Render Free compatible)
+    const gmailWebhookUrl = process.env.GMAIL_WEBHOOK_URL?.trim();
+    if (gmailWebhookUrl) {
+        return sendViaGmailWebhook(gmailWebhookUrl, {
+            to: recipients,
+            subject,
+            html,
+            attachments,
+        });
+    }
+
+    // 2. Try Gmail / Nodemailer SMTP
+    const gmailTransporter = getGmailTransporter();
+    if (gmailTransporter) {
+        const nodemailerAttachments = attachments?.map(a => ({
+            filename: a.filename,
+            content: a.content,
+            contentType: a.contentType,
+        }));
+        const info = await gmailTransporter.sendMail({
+            from: `"${DEFAULT_SENDER_NAME}" <${process.env.GMAIL_USER?.trim()}>`,
+            to: recipients.join(', '),
+            subject,
+            html,
+            ...(nodemailerAttachments && { attachments: nodemailerAttachments }),
+        });
+        return { id: info.messageId };
+    }
+
+    // 3. Optional Resend fallback (HTTPS)
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
+    if (resendApiKey) {
+        const resend = new Resend(resendApiKey);
+        const fromEmail = process.env.EMAIL_FROM || 'onboarding@resend.dev';
         const formattedFrom = fromEmail.includes('<') ? fromEmail.trim() : `NSS <${fromEmail.trim()}>`;
         const resendAttachments = attachments?.map(a => ({
             filename: a.filename,
@@ -54,29 +155,10 @@ export const sendEmail = async ({ to, subject, html, attachments }: SendEmailOpt
             ...(resendAttachments && { attachments: resendAttachments }),
         });
         if (!error) return data;
-        // Fall through to Gmail if configured; otherwise surface the Resend error
-        if (!gmailTransporter) throw error;
-        console.warn('[emailService] Resend rejected email, falling back to Gmail:', error.message);
+        throw error;
     }
 
-    // 2. Try Gmail / Nodemailer
-    if (gmailTransporter) {
-        const nodemailerAttachments = attachments?.map(a => ({
-            filename: a.filename,
-            content: a.content,
-            contentType: a.contentType,
-        }));
-        const info = await gmailTransporter.sendMail({
-            from: `"NSS JSPM RSCOE" <${process.env.GMAIL_USER}>`,
-            to: recipients.join(', '),
-            subject,
-            html,
-            ...(nodemailerAttachments && { attachments: nodemailerAttachments }),
-        });
-        return { id: info.messageId };
-    }
-
-    // 3. Dev mock fallback
+    // 4. Dev mock fallback
     console.log('--- MOCK EMAIL ---');
     console.log(`To: ${to}`);
     console.log(`Subject: ${subject}`);

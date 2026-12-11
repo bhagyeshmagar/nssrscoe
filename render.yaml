@@ -37,7 +37,7 @@ services:
         value: ap-southeast-1
       - key: NEON_STORAGE_BUCKET
         value: uploads
-      - key: EMAIL_FROM
+      - key: GMAIL_WEBHOOK_URL
         sync: false
-      - key: RESEND_API_KEY
+      - key: GMAIL_WEBHOOK_SECRET
         sync: false

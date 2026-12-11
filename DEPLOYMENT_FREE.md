@@ -46,7 +46,7 @@ The `uploads` bucket declared in `neon.ts` is provisioned automatically when run
    - `DEFAULT_SEED_PASSWORD`: a strong initial password for the seeded admin accounts (change immediately after first login)
    - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`: from `.env.local` (`AWS_REGION=ap-southeast-1` and `NEON_STORAGE_BUCKET=uploads` are prefilled by `render.yaml`)
    - `ALLOWED_ORIGINS` and `CLIENT_URL`: temporarily set to a placeholder or update to your Cloudflare Pages URL right after Step 4 (e.g., `https://nss-rscoe.pages.dev`)
-   - *(Optional)* `EMAIL_FROM` and `RESEND_API_KEY` (Resend free tier: 3,000 emails/month; leave blank if setting up email later)
+   - *(Optional)* `GMAIL_WEBHOOK_URL` and `GMAIL_WEBHOOK_SECRET` (Google Apps Script Web App on your Gmail account so emails send over HTTPS port `443`, since Render Free blocks outbound SMTP ports `25`/`465`/`587`; locally `GMAIL_USER` + `GMAIL_APP_PASSWORD` work directly)
 5. Deploy! On startup, `start:prod` automatically pushes the PostgreSQL schema (`drizzle-kit push --force`), runs the idempotent seed script (`seedAll.ts`) to create initial admin accounts, roles, and the active academic year, and boots the server.
 6. Verify deployment by opening `https://<your-render-service>.onrender.com/api/health` — it should return:
    ```json
