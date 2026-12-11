@@ -53,4 +53,28 @@ describe('Volunteers API Integration Tests', () => {
             expect(res.body.data[0].name).toBe('John Doe');
         });
     });
+
+    describe('GET /api/academic-years/:ayId/volunteers', () => {
+        it('should allow export pagination with limit=1000', async () => {
+            const listSpy = vi.spyOn(volService, 'listVolunteersForAY').mockResolvedValue({
+                data: [],
+                meta: { total: 0, page: 1, limit: 1000, totalPages: 1 },
+            } as any);
+
+            const res = await request(app)
+                .get('/api/academic-years/1/volunteers?page=1&limit=1000')
+                .set('Authorization', 'Bearer fake-token');
+
+            expect(res.status).toBe(200);
+            expect(listSpy).toHaveBeenCalledWith(1, expect.objectContaining({ page: 1, limit: 1000 }));
+        });
+
+        it('should reject limit above 1000 with 400 validation error', async () => {
+            const res = await request(app)
+                .get('/api/academic-years/1/volunteers?page=1&limit=1001')
+                .set('Authorization', 'Bearer fake-token');
+
+            expect(res.status).toBe(400);
+        });
+    });
 });

@@ -17,7 +17,7 @@ export const listVolunteersByAY = async (req: Request, res: Response) => {
         const { department, status, search, isActive, sortBy } = req.query;
         const { page, limit } = z.object({
             page: z.coerce.number().int().positive().optional().default(1),
-            limit: z.coerce.number().int().positive().max(100).optional().default(20),
+            limit: z.coerce.number().int().positive().max(1000).optional().default(20),
         }).parse(req.query);
         const data = await volService.listVolunteersForAY(ayId, {
             department: department as string | undefined,
