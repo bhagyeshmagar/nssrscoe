@@ -5,25 +5,27 @@ import fs from 'fs';
 import rateLimit from 'express-rate-limit';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
 import {
-    isR2Enabled,
-    uploadStreamToR2,
-    deleteObjectFromR2,
+    getStorageBackendName,
+    isObjectStorageEnabled,
+    uploadStreamToStorage,
+    deleteObjectFromStorage,
 } from '../services/storageService';
 
 const router = Router();
 
 // ── Storage backend ───────────────────────────────────────────────────────────
-// Production (R2_* env vars set): stream directly to Cloudflare R2 (10 GB free, zero egress).
-// Dev / Preview (R2_* unset): fall back to local disk so local dev needs no R2 account.
+// Production / Neon (AWS_* or R2_* env vars set): stream directly to S3-compatible object storage.
+// Dev / Preview (unset): fall back to local disk so offline dev needs no bucket credentials.
 
 const uploadsDir = path.resolve(__dirname, '../../uploads');
-const USE_R2 = isR2Enabled();
+const USE_OBJECT_STORAGE = isObjectStorageEnabled();
+const storageBackend = getStorageBackendName();
 
-if (!USE_R2) {
+if (!USE_OBJECT_STORAGE) {
     if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-    console.log('[upload] Cloudflare R2 not configured — using local disk storage');
+    console.log('[upload] Object storage not configured — using local disk storage');
 } else {
-    console.log('[upload] Cloudflare R2 object storage enabled');
+    console.log(`[upload] Object storage enabled (${storageBackend})`);
 }
 
 // Shared filename generator
@@ -33,17 +35,17 @@ const buildObjectKey = (file: Express.Multer.File): string => {
     return `${file.fieldname}-${uniqueSuffix}${ext}`;
 };
 
-// Cloudflare R2 storage engine (S3-compatible) with exact byte counting
-const r2Engine: multer.StorageEngine = {
+// S3-compatible object storage engine (Neon Object Storage / Cloudflare R2)
+const objectStorageEngine: multer.StorageEngine = {
     _handleFile(_req: any, file: any, cb: any) {
         const key = buildObjectKey(file);
-        uploadStreamToR2(file.stream, key, file.mimetype)
+        uploadStreamToStorage(file.stream, key, file.mimetype)
             .then(({ url, size }) => cb(null, { filename: key, url, size }))
             .catch(cb);
     },
     _removeFile(_req: any, file: any, cb: any) {
         if (!file?.filename) return cb(null);
-        deleteObjectFromR2(file.filename).then(() => cb(null)).catch(cb);
+        deleteObjectFromStorage(file.filename).then(() => cb(null)).catch(cb);
     },
 };
 
@@ -84,7 +86,7 @@ const fileFilter = (_req: Express.Request, file: Express.Multer.File, cb: multer
 };
 
 const upload = multer({
-    storage: USE_R2 ? r2Engine : diskEngine,
+    storage: USE_OBJECT_STORAGE ? objectStorageEngine : diskEngine,
     fileFilter,
     limits: { fileSize: 100 * 1024 * 1024 },
 });
@@ -122,15 +124,15 @@ router.post('/single', uploadRateLimiter, (req, res) => {
         // Custom size enforcement: 10MB limit for non-videos
         const isVideo = req.file.mimetype.startsWith('video/');
         if (!isVideo && req.file.size > 10 * 1024 * 1024) {
-            if (USE_R2) {
-                deleteObjectFromR2(req.file.filename).catch(e => console.error('Cleanup error', e));
+            if (USE_OBJECT_STORAGE) {
+                deleteObjectFromStorage(req.file.filename).catch(e => console.error('Cleanup error', e));
             } else {
                 fs.promises.unlink((req.file as any).path).catch(e => console.error('Cleanup error', e));
             }
             return res.status(400).json({ success: false, message: 'File too large. Maximum size for non-video files is 10 MB.' });
         }
 
-        const url = USE_R2
+        const url = USE_OBJECT_STORAGE
             ? (req.file as any).url
             : `/uploads/${req.file.filename}`;
 
@@ -172,8 +174,8 @@ router.post('/multiple', uploadRateLimiter, (req, res) => {
         // Custom size enforcement: 10MB limit for non-videos
         const overLimitFiles = uploadedFiles.filter(f => !f.mimetype.startsWith('video/') && f.size > 10 * 1024 * 1024);
         if (overLimitFiles.length > 0) {
-            if (USE_R2) {
-                Promise.all(uploadedFiles.map(f => deleteObjectFromR2(f.filename).catch(e => console.error('Cleanup error', e))));
+            if (USE_OBJECT_STORAGE) {
+                Promise.all(uploadedFiles.map(f => deleteObjectFromStorage(f.filename).catch(e => console.error('Cleanup error', e))));
             } else {
                 Promise.all(uploadedFiles.map(f => fs.promises.unlink((f as any).path).catch(e => console.error('Cleanup error', e))));
             }
@@ -181,7 +183,7 @@ router.post('/multiple', uploadRateLimiter, (req, res) => {
         }
 
         const files = uploadedFiles.map(file => ({
-            url: USE_R2 ? (file as any).url : `/uploads/${file.filename}`,
+            url: USE_OBJECT_STORAGE ? (file as any).url : `/uploads/${file.filename}`,
             filename: file.filename,
             originalName: file.originalname,
             size: file.size,
@@ -201,8 +203,8 @@ router.delete('/:filename', requireAdmin, async (req, res) => {
     }
 
     try {
-        if (USE_R2) {
-            await deleteObjectFromR2(filename);
+        if (USE_OBJECT_STORAGE) {
+            await deleteObjectFromStorage(filename);
         } else {
             const filePath = path.resolve(uploadsDir, filename);
             if (!filePath.startsWith(uploadsDir + path.sep)) {

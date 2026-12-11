@@ -3,7 +3,7 @@
  * Seeds: default admins, core team roles, site settings, and initial active academic year
  * Run with: npm run db:seed --workspace=server
  */
-import 'dotenv/config';
+import '../config/env';
 import { db, closeDbPool } from '../db';
 import { admins, siteSettings, coreTeamRoles, academicYears } from '../db/schema';
 import bcrypt from 'bcryptjs';

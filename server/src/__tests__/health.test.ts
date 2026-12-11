@@ -9,7 +9,7 @@ describe('Server Health Check', () => {
         expect(response.status).toBe(200);
         expect(response.body.status).toBe('ok');
         expect(['postgres', 'memory']).toContain(response.body.database);
-        expect(['r2', 'local']).toContain(response.body.storage);
+        expect(['neon', 'r2', 'local']).toContain(response.body.storage);
         expect(typeof response.body.uptime).toBe('number');
     });
 

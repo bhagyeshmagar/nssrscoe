@@ -1,26 +1,26 @@
 import fs from 'fs';
 import path from 'path';
 import {
-    isR2Enabled,
-    deleteObjectFromR2,
-    extractR2KeyFromUrl,
+    isObjectStorageEnabled,
+    deleteObjectFromStorage,
+    extractStorageKeyFromUrl,
 } from '../services/storageService';
 
 const uploadsDir = path.resolve(__dirname, '../../uploads');
 
 /**
- * Safely deletes a previously uploaded file from Cloudflare R2 (when configured
- * and URL belongs to R2_PUBLIC_URL) or from the local uploads directory.
+ * Safely deletes a previously uploaded file from Object Storage (Neon / R2)
+ * or from the local uploads directory.
  * Silently ignores missing local files (ENOENT) and guards against path traversal.
  */
 export const deleteUploadedFile = async (fileUrl: string | null | undefined) => {
     if (!fileUrl) return;
 
-    if (isR2Enabled()) {
-        const r2Key = extractR2KeyFromUrl(fileUrl);
-        if (r2Key) {
-            await deleteObjectFromR2(r2Key).catch((err) => {
-                console.error('Failed to delete R2 object:', r2Key, err);
+    if (isObjectStorageEnabled()) {
+        const key = extractStorageKeyFromUrl(fileUrl);
+        if (key) {
+            await deleteObjectFromStorage(key).catch((err) => {
+                console.error('Failed to delete object from storage:', key, err);
             });
             return;
         }

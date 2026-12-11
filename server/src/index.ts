@@ -3,10 +3,10 @@
 // other async I/O (DB queries, file reads, socket events).
 process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || '16';
 
+import './config/env';
 import express, { Express, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import dotenv from 'dotenv';
 import path from 'path';
 import http from 'http';
 import authRoutes from './routes/authRoutes';
@@ -23,7 +23,11 @@ import { errorHandler } from './middleware/errorHandler';
 import { initSocket } from './services/socketService'; 
 import { startCronJobs } from './services/cronService';
 import { checkDbConnection, closeDbPool } from './db';
-import { getStorageBackendName } from './services/storageService';
+import {
+    getStorageBackendName,
+    isObjectStorageEnabled,
+    getObjectFromStorage,
+} from './services/storageService';
 
 // New AY-scoped route imports
 import academicYearRoutes from './routes/academicYearRoutes';
@@ -48,8 +52,6 @@ import { cachePublicData, cacheImmutableFile } from './middleware/cache';
 
 import crypto from 'crypto';
 import fs from 'fs';
-
-dotenv.config();
 
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
     console.warn('[AI Studio] JWT_SECRET not set or shorter than 32 chars — generating ephemeral session secret');
@@ -107,7 +109,41 @@ app.use('/api', apiRateLimiter);
 // Serve uploaded files statically — mark as immutable so browsers and CDNs
 // cache them permanently (filenames contain a timestamp so content-changes
 // always produce a new URL).
-app.use('/uploads', cacheImmutableFile, express.static(path.join(__dirname, '../uploads')));
+const localUploadsDir = path.join(__dirname, '../uploads');
+app.use('/uploads', (req, res, next) => {
+    if (isObjectStorageEnabled()) return next();
+    cacheImmutableFile(req, res, next);
+}, express.static(localUploadsDir));
+
+app.get('/uploads/:filename', async (req: Request, res: Response, next) => {
+    if (!isObjectStorageEnabled()) return next();
+    const raw = Array.isArray(req.params.filename) ? req.params.filename[0] : req.params.filename;
+    const filename = path.basename(raw);
+    if (!filename || filename !== raw || filename.startsWith('.')) {
+        return res.status(400).json({ success: false, message: 'Invalid filename.' });
+    }
+    try {
+        const obj = await getObjectFromStorage(filename);
+        if (!obj) {
+            const legacyPath = path.resolve(localUploadsDir, filename);
+            if (legacyPath.startsWith(localUploadsDir + path.sep) && fs.existsSync(legacyPath)) {
+                res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+                return res.sendFile(legacyPath);
+            }
+            return res.status(404).json({ success: false, message: 'File not found.' });
+        }
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        if (obj.contentType) res.setHeader('Content-Type', obj.contentType);
+        if (typeof obj.contentLength === 'number') res.setHeader('Content-Length', String(obj.contentLength));
+        req.on('close', () => {
+            if (!res.writableEnded) obj.body.destroy();
+        });
+        obj.body.on('error', next);
+        obj.body.pipe(res);
+    } catch (err) {
+        next(err);
+    }
+});
 
 app.get('/api/health', async (_req: Request, res: Response) => {
     const database = await checkDbConnection();

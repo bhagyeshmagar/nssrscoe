@@ -10,9 +10,13 @@ server/dist/
 # Environment variables
 .env
 .env.*
+!.env.example
 server/.env
+server/.env.*
+!server/.env.example
 client/.env
 client/.env.*
+!client/.env.example
 *.pem
 
 # Temporary scripts/configs
@@ -83,3 +87,6 @@ secrets.json
 
 # Agent customizations
 .agents/
+
+# Neon local project/branch link
+.neon
