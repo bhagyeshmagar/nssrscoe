@@ -32,10 +32,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
 
       - name: Install workspace dependencies
-        run: npm install
+        run: npm ci
 
       - name: Type check backend
         run: npm run build --workspace=server
@@ -57,10 +58,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
 
       - name: Install workspace dependencies
-        run: npm install
+        run: npm ci
 
       - name: Run Linter
         run: npm run lint --workspace=client
@@ -73,7 +75,7 @@ jobs:
 
       - name: Install Playwright Browsers
         working-directory: ./client
-        run: npx playwright install --with-deps
+        run: npx playwright install --with-deps chromium
 
       - name: Run E2E Tests
         working-directory: ./client
