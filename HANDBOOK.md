@@ -1,7 +1,7 @@
 # NSS RSCOE — Complete Developer Handbook
 
-> **Version**: 2.0 | **Last Updated**: September 2026  
-> This is the single authoritative reference for everyone who develops, maintains, or deploys the NSS JSPM RSCOE platform. It covers architecture, development history, bugs and fixes, and full deployment instructions.
+> **Version**: 3.0 | **Updated**: December 2026  
+> This is the single authoritative reference for everyone who develops, maintains, or deploys the NSS JSPM RSCOE platform. It covers architecture, development history, bugs and fixes, and free-tier deployment (`DEPLOYMENT_FREE.md`).
 
 ---
 
@@ -18,14 +18,13 @@
 9. [Bugs and Fixes](#9-bugs-and-fixes)
 10. [Scalability for 10K Concurrent Users](#10-scalability-for-10k-concurrent-users)
 11. [Local Development Setup](#11-local-development-setup)
-12. [Azure Deployment Option A](#12-azure-deployment-option-a-static-web-apps--app-service)
-13. [Azure Deployment Option B Docker](#13-azure-deployment-option-b-container-apps-docker)
-14. [Docker Deployment Local or VPS](#14-docker-deployment-local--vps)
-15. [GitHub Actions CICD](#15-github-actions-cicd)
-16. [Environment Variable Reference](#16-environment-variable-reference)
-17. [npm Scripts Reference](#17-npm-scripts-reference)
-18. [Deployment Troubleshooting](#18-deployment-troubleshooting)
-19. [Developer Workflow Conventions](#19-developer-workflow-conventions)
+12. [Free Production Deployment (Cloudflare + Render + Neon)](#12-free-production-deployment-cloudflare--render--neon)
+13. [Docker Deployment (Local or Self-Hosted)](#13-docker-deployment-local-or-self-hosted)
+14. [GitHub Actions CI](#14-github-actions-ci)
+15. [Environment Variable Reference](#15-environment-variable-reference)
+16. [npm Scripts Reference](#16-npm-scripts-reference)
+17. [Deployment Troubleshooting](#17-deployment-troubleshooting)
+18. [Developer Workflow Conventions](#18-developer-workflow-conventions)
 
 ---
 
@@ -46,27 +45,27 @@ The **NSS JSPM RSCOE** platform is a full-stack web application for managing the
 
 ### Architecture
 
-Decoupled SPA (React) communicating with REST API (Express) backed by Microsoft SQL Server.
+Decoupled SPA (React) communicating with REST API (Express) backed by PostgreSQL (with an in-memory fallback for zero-config previews).
 
 ```
 +--------------------------------------+
-|         React SPA (Vite)             |  <- Port 5173 dev / Azure Static Web Apps prod
-|  React 18, TypeScript, TailwindCSS   |
+|         React SPA (Vite)             |  <- Port 3000 dev / Cloudflare Pages prod
+|  React 19, TypeScript, TailwindCSS   |
 |  Zustand (auth), React Query (data)  |
-|  React Router v6, Axios              |
+|  React Router v7, Axios              |
 +--------------------------------------+
            |  REST + WebSocket
            v
 +--------------------------------------+
-|       Express Server (Node.js)       |  <- Port 5000 dev / Azure App Service prod
-|  TypeScript, Drizzle ORM MSSQL       |
-|  JWT, Multer, Socket.IO              |
+|       Express Server (Node.js)       |  <- Port 5000 dev (or 3000 unified) / Render prod
+|  TypeScript, Drizzle ORM (pg-core)   |
+|  JWT, Multer + R2, Socket.IO         |
 |  Helmet, HPP, Rate-Limit, Resend     |
 +--------------------------------------+
            |
            v
 +--------------------------------------+
-|   Microsoft SQL Server (MSSQL)       |  <- Port 1433
+|    PostgreSQL (Neon / Local PG)      |  <- Port 5432 (or mockDb.ts in-memory fallback)
 +--------------------------------------+
 ```
 
@@ -81,7 +80,8 @@ Decoupled SPA (React) communicating with REST API (Express) backed by Microsoft 
 | Client | html2canvas | Volunteer pass PNG download |
 | Client | framer-motion | Page transitions |
 | Client | vite-plugin-pwa | Installable PWA |
-| Server | drizzle-orm | Type-safe MSSQL ORM |
+| Server | drizzle-orm | Type-safe PostgreSQL ORM (`drizzle-orm/node-postgres`) |
+| Server | @aws-sdk/client-s3 | Cloudflare R2 object storage uploads |
 | Server | jsonwebtoken | JWT signing/verification |
 | Server | bcrypt | Password hashing (rounds 10) |
 | Server | multer | File upload handling |
@@ -100,7 +100,7 @@ Decoupled SPA (React) communicating with REST API (Express) backed by Microsoft 
 ```
 nssrscoe/
 +-- .github/workflows/
-|   +-- azure-static-web-apps.yml   <- CI/CD pipeline
+|   +-- ci.yml                      <- CI pipeline (Postgres 16 + Vitest + Playwright)
 +-- client/                         <- React SPA
 |   +-- public/assets/              <- Logos, static images
 |   +-- src/
@@ -124,17 +124,20 @@ nssrscoe/
 |       +-- pages/                  <- Route-level components
 +-- server/                         <- Express API
 |   +-- src/
-|       +-- index.ts                <- App entry, middleware, routes
-|       +-- db/schema.ts            <- All table definitions
-|       +-- db/index.ts             <- Drizzle + mssql connection
-|       +-- routes/                 <- 27 route files
+|       +-- index.ts                <- App entry, middleware, routes, SPA static fallback
+|       +-- db/schema.ts            <- All PostgreSQL table definitions
+|       +-- db/index.ts             <- Drizzle + pg Pool + mockDb fallback
+|       +-- db/mockDb.ts            <- Persistent in-memory fallback DB
+|       +-- routes/                 <- Route modules
 |       +-- controllers/            <- Business logic
-|       +-- services/               <- Multi-step service logic
+|       +-- services/               <- Multi-step service logic & R2 storageService
 |       +-- middleware/auth.ts      <- JWT + role guards
 |       +-- lib/errors.ts           <- Error classes
 |       +-- scripts/               <- DB seed and migration
-+-- Dockerfile                      <- Multi-stage build
-+-- docker-compose.yml
++-- Dockerfile                      <- Multi-stage workspace build
++-- docker-compose.yml              <- App + PostgreSQL 16
++-- render.yaml                     <- Render Free Web Service blueprint
++-- DEPLOYMENT_FREE.md              <- Free production deployment guide
 +-- HANDBOOK.md
 ```
 
@@ -142,10 +145,10 @@ nssrscoe/
 
 ## 4. Database Schema
 
-All tables defined in `server/src/db/schema.ts`.
+All tables defined in `server/src/db/schema.ts` using `drizzle-orm/pg-core`.
 
 > [!IMPORTANT]
-> MSSQL has no native ENUM type. All enum fields use `nvarchar` with `CHECK` constraints in DB and TypeScript `as const` arrays at the app layer.
+> Enum columns use `varchar` with PostgreSQL `CHECK` constraints in DB and TypeScript `as const` arrays at the app layer so enum additions never require `ALTER TYPE` locks.
 
 | Table | Purpose |
 |---|---|
@@ -172,16 +175,11 @@ All tables defined in `server/src/db/schema.ts`.
 | innovative_ideas | Volunteer-submitted ideas. |
 | hod_contacts | HOD contact info. |
 
-### Critical MSSQL Query Rule
+### Standard Drizzle PostgreSQL Pagination
 
-> [!CAUTION]
-> MSSQL does NOT support `.limit()` chained at the end in Drizzle. Always use `.top(N)` right after `.select()`.
+Always chain `.limit(N)` at the end of Drizzle queries (never MSSQL-specific `.top()`):
 
 ```typescript
-// CORRECT
-const [row] = await db.select().top(1).from(volunteers).where(eq(volunteers.id, id));
-
-// WRONG - runtime error on MSSQL
 const [row] = await db.select().from(volunteers).where(eq(volunteers.id, id)).limit(1);
 ```
 
@@ -200,7 +198,7 @@ const [row] = await db.select().from(volunteers).where(eq(volunteers.id, id)).li
 | JWT | jsonwebtoken | Signed with JWT_SECRET min 32 chars |
 | File Uploads | multer + timestamp rename | Original filenames never used for disk writes |
 | CORS | cors middleware | Dev: all origins. Prod: ALLOWED_ORIGINS only |
-| Proxy Trust | trust proxy 1 | Required for Azure load balancers and rate limiting |
+| Proxy Trust | trust proxy 1 | Required behind Render/Cloudflare proxies for accurate IP rate limiting |
 
 ---
 
@@ -279,7 +277,7 @@ All routes prefixed with `/api`.
 
 ### Phase 1 - Foundation
 
-- Express + Drizzle ORM setup with TypeScript and MSSQL
+- Express + Drizzle ORM setup with TypeScript and PostgreSQL (`drizzle-orm/node-postgres`)
 - JWT authentication for admin and volunteer roles
 - Academic Year scoping: all data scoped by `academicYearId` so the platform can operate across multiple NSS years without collision
 - Basic volunteer CRUD
@@ -442,13 +440,13 @@ The platform has been audited and optimized to handle 10,000+ concurrent users a
 | Phase | What It Fixes | Infrastructure Required | Environment Variables |
 |---|---|---|---|
 | **Phase 1: Zero-Infra Code Fixes** | - Shrinks global body limit to 50kb (anti-DoS)<br>- Sets `UV_THREADPOOL_SIZE=16` to prevent `bcrypt` from starving async I/O<br>- Wraps multi-step DB inserts in transactions | None (Code only) | `UV_THREADPOOL_SIZE=16` |
-| **Phase 2: Azure Blob Uploads** | Prevents file loss on App Service restarts. Scales across multiple server instances. | Azure Blob Storage | `AZURE_STORAGE_CONNECTION_STRING`<br>`AZURE_STORAGE_CONTAINER` |
-| **Phase 3: Redis Shared State** | - Backs rate limiters with Redis (avoids per-instance limits bypassing protection)<br>- Backs Socket.IO with Redis Adapter (rooms work across instances) | Azure Cache for Redis | `REDIS_URL` |
-| **Phase 4: DB Pool & Query Tuning** | - Caps DB connections via env var (fails fast on timeout)<br>- Uses `uuidv7()` for visitor passes to completely eliminate collision retries<br>- Parallelizes cron job meeting fetching (fixes N+1 loop) | Azure SQL Tier Match | `DB_POOL_MAX` |
+| **Phase 2: Cloudflare R2 Uploads** | Prevents file loss on Render free container restarts. 10 GB free with 0 egress. | Cloudflare R2 | `R2_ACCOUNT_ID`<br>`R2_ACCESS_KEY_ID`<br>`R2_SECRET_ACCESS_KEY`<br>`R2_BUCKET_NAME`<br>`R2_PUBLIC_URL` |
+| **Phase 3: Redis Shared State** | - Backs rate limiters with Redis (avoids per-instance limits bypassing protection)<br>- Backs Socket.IO with Redis Adapter (rooms work across instances) | Managed Redis | `REDIS_URL` |
+| **Phase 4: DB Pool & Query Tuning** | - Caps DB connections via env var (default 10 for Neon/Supabase free poolers)<br>- Uses `uuidv7()` for visitor passes to completely eliminate collision retries<br>- Parallelizes cron job meeting fetching (fixes N+1 loop) | PostgreSQL Pooler | `DB_POOL_MAX` |
 | **Phase 5: Admin Cache Tuning** | Forces critical admin data (volunteer list, pending approvals) to bypass `staleTime` and refetch on window focus to prevent multi-admin data corruption. | None (Code only) | None |
 
 > [!TIP]
-> **To activate true horizontal scaling**, you must provision a Redis instance and an Azure Storage account, then populate the environment variables. If these variables are omitted, the server gracefully falls back to local memory and local disk (suitable for dev and single-instance deployments).
+> **To activate cloud uploads or horizontal scaling**, populate the Cloudflare R2 and optional `REDIS_URL` environment variables. If omitted, the server gracefully falls back to local `/uploads` and single-process memory.
 
 ---
 
@@ -459,383 +457,190 @@ The platform has been audited and optimized to handle 10,000+ concurrent users a
 | Tool | Min Version | Notes |
 |---|---|---|
 | Node.js | v20 LTS | nodejs.org |
-| npm | v10 | Bundled with Node |
-| SQL Server | 2019+ | Express Edition free |
-| SSMS | Any | Optional, for DB inspection |
+| npm | v10 | Bundled with Node (uses npm workspaces) |
+| PostgreSQL | 15+ *(optional)* | Leave `DATABASE_URL` blank for built-in in-memory DB |
 | Git | Any | For cloning |
 
-### Step 1: Clone
+### Step 1: Clone & Install Dependencies
 
 ```bash
 git clone https://github.com/bhagyeshmagar/nssrscoe.git
 cd nssrscoe
+npm install
 ```
 
-### Step 2: Install Dependencies
-
-```bash
-cd server && npm install
-cd ../client && npm install
-```
-
-### Step 3: Configure Server
-
-Create `server/.env`:
+### Step 2: Configure Server (`server/.env`)
 
 ```env
 NODE_ENV=development
 PORT=5000
-DB_SERVER=localhost\SQLEXPRESS
-DB_DATABASE=nss_db
-DB_USER=your_sql_username
-DB_PASSWORD=your_sql_password
-DB_TRUST_CERT=true
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/nss_rscoe
 JWT_SECRET=your_minimum_32_character_secret_here
-RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxxxxxxxxxxxx
-ALLOWED_ORIGINS=
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5000
+CLIENT_URL=http://localhost:3000
 DEFAULT_SEED_PASSWORD=changeme
 ```
 
-> [!CAUTION]
-> Generate JWT_SECRET with:
+> [!TIP]
+> Generate a strong `JWT_SECRET` with:
 > `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`
+> *(If omitted in local preview mode, `server/src/index.ts` generates an ephemeral secret at boot.)*
 
-### Step 4: Configure Client
-
-Create `client/.env`:
+### Step 3: Configure Client (`client/.env`)
 
 ```env
-VITE_API_URL=http://localhost:5000
+VITE_API_URL=http://localhost:5000/api
 ```
 
-### Step 5: Database Setup
+*(Omit `VITE_API_URL` if serving both frontend and API on the same origin via Express.)*
+
+### Step 4: Database Setup
 
 ```sql
--- In SSMS
-CREATE DATABASE nss_db;
+-- In PostgreSQL (skip if using zero-config in-memory DB)
+CREATE DATABASE nss_rscoe;
 ```
 
 ```bash
-cd server
-npm run db:push   # creates all tables
-npm run db:seed   # creates default admins and roles
+npm run db:setup --workspace=server   # pushes Drizzle schema & seeds admins, roles, settings, and 2025-26 AY
 ```
 
 Default credentials after seed (change immediately):
 
 | Username | Role | Password |
 |---|---|---|
-| superadmin | Superadmin | changeme |
-| <admin@email.com> | Superadmin | changeme |
-| <nsspo@email.com> | Admin | changeme |
+| `bhagyeshgmagar007@gmail.com` | Superadmin | `DEFAULT_SEED_PASSWORD` (`changeme`) |
+| `nsspo@email.com` | Admin | `DEFAULT_SEED_PASSWORD` (`changeme`) |
+| `website@email.com` | Admin | `DEFAULT_SEED_PASSWORD` (`changeme`) |
 
-### Step 6: Start Dev Servers
+### Step 5: Start Dev Servers
 
 ```bash
-# Terminal 1
-cd server && npm run dev    # http://localhost:5000
+# Single-port mode (Express serves built client/dist + API)
+npm run dev
 
-# Terminal 2
-cd client && npm run dev    # http://localhost:5173
+# Or separate hot-reload terminals:
+npm run dev --workspace=server   # http://localhost:5000
+npm run dev --workspace=client   # http://localhost:3000
 ```
 
 ---
 
-## 12. Azure Deployment Option A (Static Web Apps + App Service)
+## 12. Free Production Deployment (Cloudflare + Render + Neon)
 
-Best for production. Frontend on CDN (fast global), backend as managed Linux app.
+See **[DEPLOYMENT_FREE.md](DEPLOYMENT_FREE.md)** for the complete ₹0/month deployment walkthrough:
 
-### Architecture
-
-```
-Azure Static Web Apps (React SPA, CDN)
-    |-- API calls to -->
-Azure App Service (Express, Linux Node 20)
-    |-- SQL to -->
-Azure SQL Database
-```
-
-### Step 1: Provision Azure SQL Database
-
-1. Azure Portal → Create resource → SQL Database
-2. Create SQL Server (logical server) with SQL Authentication
-3. Note server name: `your-server.database.windows.net`
-4. Networking → Enable **Allow Azure services to access this server**
-5. Add your local IP to firewall (for running db:push locally)
-
-### Step 2: Push Schema From Local Machine
-
-Update `server/.env` with Azure SQL credentials then:
-
-```bash
-cd server
-npm run db:push
-npm run db:seed
-```
-
-### Step 3: Deploy Backend to App Service
-
-1. Create Web App: Node 20 LTS, Linux, B1 tier minimum
-2. Set Environment Variables in Settings → Environment Variables:
-
-```
-NODE_ENV=production
-PORT=8080
-DB_SERVER=your-server.database.windows.net
-DB_DATABASE=nss_db
-DB_USER=your_user
-DB_PASSWORD=your_password
-DB_TRUST_CERT=false
-JWT_SECRET=<64-char-secret>
-RESEND_API_KEY=re_xxx
-ALLOWED_ORIGINS=https://your-app.azurestaticapps.net
-```
-
-1. Startup Command: `npm run start`
-2. Deployment Center: GitHub → main branch → App root `/server`
-
-### Step 4: Deploy Frontend to Static Web Apps
-
-1. Create Static Web App from GitHub
-   - App location: `/client`
-   - Output location: `dist`
-2. Add GitHub secrets:
-   - `AZURE_STATIC_WEB_APPS_API_TOKEN` from Azure Portal
-   - `VITE_API_URL` = `https://your-api.azurewebsites.net`
-3. Add CORS in App Service: add Static Web App URL
-4. Push to `main` to trigger deployment
-
-### Azure Errors and Fixes
-
-| Error | Cause | Fix |
-|---|---|---|
-| ECONNREFUSED connecting to DB | Firewall blocking App Service | Enable Allow Azure services in Azure SQL Networking |
-| SSL certificate error | DB_TRUST_CERT=true in prod | Set DB_TRUST_CERT=false |
-| CORS error in browser | Missing CORS config | Add Static Web App URL to App Service CORS |
-| Build fails missing VITE_API_URL | Secret not set | Add to GitHub Actions secrets |
-| JWT_SECRET too short | Short secret | Generate new one with crypto.randomBytes |
-| App Service 503 | Server crashed | Check App Service Monitoring → Log stream |
-| Static Web App blank page | Wrong output_location | Set output_location: dist in YAML |
+- **Frontend (React PWA):** Cloudflare Pages (`client/`, output `dist`, SPA routing via `client/public/_redirects`)
+- **Backend API + Socket.IO:** Render Free Web Service via [render.yaml](render.yaml) (`healthCheckPath: /api/health`)
+- **PostgreSQL:** Neon Free (Singapore) or Supabase (Mumbai)
+- **Media Storage:** Cloudflare R2 (10 GB free, 0 egress) for images/PDFs; YouTube/Instagram embeds for videos
 
 ---
 
-## 13. Azure Deployment Option B (Container Apps / Docker)
+## 13. Docker Deployment (Local or Self-Hosted)
 
-Best for full portability. React + Express in one Docker image.
-
-### Step 1: Test Locally
+[docker-compose.yml](docker-compose.yml) runs PostgreSQL 16 + the unified workspace Node container on port `3000`:
 
 ```bash
-docker build -t nssrscoe:latest .
-docker run -p 8080:8080 --env-file server/.env nssrscoe:latest
-# Visit http://localhost:8080
-```
-
-### Step 2: Push to Azure Container Registry
-
-```bash
-az login
-az acr create --name nssrscoeacr --resource-group nss-rg --sku Basic
-az acr login --name nssrscoeacr
-docker build -t nssrscoeacr.azurecr.io/nssrscoe:latest .
-docker push nssrscoeacr.azurecr.io/nssrscoe:latest
-```
-
-### Step 3: Deploy to Container Apps
-
-```bash
-az containerapp env create --name nss-env --resource-group nss-rg --location eastus
-
-az containerapp create \
-  --name nss-app \
-  --resource-group nss-rg \
-  --environment nss-env \
-  --image nssrscoeacr.azurecr.io/nssrscoe:latest \
-  --registry-server nssrscoeacr.azurecr.io \
-  --target-port 8080 \
-  --ingress external \
-  --env-vars NODE_ENV=production DB_SERVER=your-server.database.windows.net \
-    DB_DATABASE=nss_db DB_USER=user DB_PASSWORD=pass \
-    DB_TRUST_CERT=false JWT_SECRET=secret \
-    ALLOWED_ORIGINS=https://your-domain.com
-```
-
-### How the Dockerfile Works
-
-Multi-stage build:
-
-1. Stage 1: builds React to `client/dist`
-2. Stage 2: installs server Node.js dependencies
-3. Stage 3: combines both. Express serves the API at `/api/*` AND serves React static files for all other routes in production.
-
-The key code in `server/src/index.ts`:
-
-```typescript
-if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, '../../client/dist')));
-  app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, '../../client/dist/index.html'));
-  });
-}
+docker compose up --build -d
 ```
 
 ---
 
-## 14. Docker Deployment (Local / VPS)
+## 14. GitHub Actions CI
 
-### Root .env File
+File: [.github/workflows/ci.yml](.github/workflows/ci.yml)
 
-```env
-DB_SERVER=host.docker.internal\SQLEXPRESS
-DB_DATABASE=nss_db
-DB_USER=your_sql_username
-DB_PASSWORD=your_sql_password
-JWT_SECRET=your_64_char_secret
-RESEND_API_KEY=re_xxxxxxxxxxxx
-ALLOWED_ORIGINS=http://localhost:3000
-```
-
-`host.docker.internal` resolves to the host machine. On Linux the `extra_hosts` entry in `docker-compose.yml` handles this.
-
-### Enable SQL Server TCP/IP
-
-1. SSMS → right-click server → Properties → Connections → Allow remote connections
-2. SQL Server Config Manager → enable TCP/IP → restart SQL Server service
-3. Windows Firewall → open port 1433
-
-### Start
-
-```bash
-docker-compose up --build
-# React: http://localhost:3000
-# API:   http://localhost:5000
-```
-
-### First-time DB Init
-
-```bash
-docker exec -it nss_server npx tsx src/scripts/migrate.ts
-docker exec -it nss_server npx tsx src/scripts/seedAll.ts
-```
+Runs on pushes and pull requests to `main`:
+- **Backend:** Spins up a `postgres:16` service, runs `npm run build --workspace=server` and `npm run test --workspace=server`.
+- **Frontend:** Runs ESLint, Vitest unit tests, Vite build, and Playwright E2E tests.
 
 ---
 
-## 15. GitHub Actions CI/CD
+## 15. Environment Variable Reference
 
-File: `.github/workflows/azure-static-web-apps.yml`
-
-### Trigger
-
-Any push to `main` that changes files in `client/**`. Backend-only pushes do NOT trigger frontend deployment.
-
-### What It Does
-
-1. Checks out the code
-2. Runs `npm run build` inside `/client` with `VITE_API_URL` injected from GitHub Secrets
-3. Uploads the `dist/` folder to Azure Static Web Apps CDN
-
-### Required GitHub Secrets
-
-| Secret | Value |
-|---|---|
-| AZURE_STATIC_WEB_APPS_API_TOKEN | Azure Portal → Static Web App → Manage deployment token |
-| VITE_API_URL | Backend URL e.g. <https://nss-rscoe-api.azurewebsites.net> |
-
-### Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| VITE_API_URL is not defined at build | Add VITE_API_URL to GitHub Actions secrets |
-| TypeScript build errors | Run `npm run build` in `/client` locally and fix errors first |
-| Deployment token invalid | Regenerate in Azure Portal and update GitHub secret |
-| Backend changes but no deploy | Expected: workflow only triggers on client/** changes |
-
----
-
-## 16. Environment Variable Reference
-
-### Server (server/.env)
+### Server (`server/.env`)
 
 | Variable | Required | Description |
 |---|---|---|
-| NODE_ENV | Yes | development or production |
-| PORT | Yes | Express port. Default 5000. Azure App Service uses 8080. |
-| DB_SERVER | Yes | MSSQL hostname e.g. `localhost\SQLEXPRESS` or Azure SQL FQDN |
-| DB_DATABASE | Yes | Database name |
-| DB_USER | Conditional | SQL auth user. Omit for Windows Auth. |
-| DB_PASSWORD | Conditional | SQL auth password. Omit for Windows Auth. |
-| DB_TRUST_CERT | Yes | `true` for local dev. `false` for Azure SQL. |
-| JWT_SECRET | Yes | Min 32 chars. Server refuses to start if shorter. |
-| RESEND_API_KEY | Optional | Meeting reminder emails |
-| ALLOWED_ORIGINS | Prod only | Comma-separated CORS origins |
-| DEFAULT_SEED_PASSWORD | Optional | Password for seeded admin accounts |
+| `NODE_ENV` | Yes | `development` or `production` |
+| `PORT` | Optional | Express port (defaults to `3000`; use `5000` for split Vite dev, `10000` on Render) |
+| `DATABASE_URL` | Conditional | PostgreSQL connection string. Leave blank for persistent in-memory fallback DB. |
+| `DB_SSL` | Optional | `true`/`require` or `false`/`disable` (auto-detected if omitted) |
+| `DB_POOL_MAX` | Optional | Max pg pool connections (default `10`) |
+| `JWT_SECRET` | Recommended | Min 32 chars (ephemeral secret generated if missing in preview) |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_PUBLIC_URL` | Optional | Cloudflare R2 storage (falls back to local `/uploads`) |
+| `RESEND_API_KEY` / `EMAIL_FROM` | Optional | Resend email sending (or `GMAIL_USER` + `GMAIL_APP_PASSWORD`) |
+| `ALLOWED_ORIGINS` | Prod | Comma-separated CORS origins |
+| `CLIENT_URL` | Optional | Frontend base URL for Socket.IO CORS & email links |
+| `DEFAULT_SEED_PASSWORD` | Optional | Initial password for seeded admin accounts (`changeme` default) |
 
-### Client (client/.env)
+### Client (`client/.env`)
 
 | Variable | Required | Description |
 |---|---|---|
-| VITE_API_URL | Yes | Full Express server URL. No trailing slash. |
+| `VITE_API_URL` | Optional | Backend base URL (e.g. `http://localhost:5000/api`). Defaults to same-origin `/api`. |
 
 ---
 
-## 17. npm Scripts Reference
+## 16. npm Scripts Reference
 
-### Server
-
-| Command | Description |
-|---|---|
-| `npm run dev` | Hot-reload dev server via tsx watch |
-| `npm run start` | Start server for production used in Docker and App Service |
-| `npm run db:push` | Sync Drizzle schema to MSSQL. Safe to re-run. |
-| `npm run db:seed` | Create default admins, roles, settings |
-| `npm run db:studio` | Visual DB browser at localhost:4983 |
-| `npm run test` | Vitest unit tests |
-| `npm run lint` | ESLint |
-
-### Client
+### Root Workspace
 
 | Command | Description |
 |---|---|
-| `npm run dev` | Vite dev at localhost:5173 |
-| `npm run build` | TypeScript check + Vite bundle to dist/ |
-| `npm run preview` | Serve dist/ locally |
+| `npm run dev` | Build frontend if missing & start backend server |
+| `npm run build` | Build both `client` and `server` |
+| `npm run lint` | Run ESLint on `client` |
+
+### Server (`--workspace=server`)
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Hot-reload dev server via `tsx watch` |
+| `npm run start:prod` | Push Drizzle schema, seed DB, and start `dist/index.js` |
+| `npm run db:push` | Sync Drizzle schema to PostgreSQL |
+| `npm run db:setup` | Force-push schema and run `seedAll.ts` |
+| `npm run db:seed` | Create default admins, roles, settings, and `2025-26` AY |
+| `npm run db:studio` | Visual DB browser |
+| `npm run test` | Vitest unit/API tests |
+
+### Client (`--workspace=client`)
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Vite dev at `localhost:3000` |
+| `npm run build` | TypeScript check + Vite bundle to `dist/` |
+| `npm run preview` | Serve `dist/` locally |
 | `npm run lint` | ESLint |
 
 ---
 
-## 18. Deployment Troubleshooting
+## 17. Deployment Troubleshooting
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
-| JWT_SECRET must be at least 32 characters | Short secret | `node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"` |
-| Cannot connect to SQL Server | Wrong DB_SERVER or TCP/IP disabled | Enable TCP/IP in SQL Server Config Manager |
-| CORS error in browser | Wrong ALLOWED_ORIGINS or VITE_API_URL | Set ALLOWED_ORIGINS on server; check VITE_API_URL on client |
-| db:push fails database not found | DB does not exist | `CREATE DATABASE nss_db;` in SSMS |
-| Docker cannot reach SQL Server | host.docker.internal issue | On Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` |
-| Container uploads gone on restart | Volume not mounted | Verify server_uploads volume in docker-compose.yml |
-| App Service 503 | Startup crash | App Service → Monitoring → Log stream |
-| Static Web App blank page | Wrong output_location | Ensure `output_location: dist` in YAML |
-| Azure SQL certificate error | DB_TRUST_CERT=true in prod | Set DB_TRUST_CERT=false |
-| Rate limiting breaks on Azure | trust proxy not set | `app.set('trust proxy', 1)` in index.ts (already done) |
-| top() is not a function | Using .limit() on MSSQL | Use `.top(N)` not `.limit(N)` in Drizzle MSSQL queries |
-| WebSocket/Socket.IO not working | WS blocked by proxy | Ensure WS upgrade headers pass through load balancer |
+| Server falls back to in-memory DB unexpectedly | `DATABASE_URL` unset or invalid | Set `DATABASE_URL` in `server/.env` and verify PostgreSQL is running |
+| TLS/SSL error on Neon/Supabase | Missing SSL config | `DB_SSL=true` or append `?sslmode=require` to `DATABASE_URL` |
+| CORS error in browser | Wrong `ALLOWED_ORIGINS` or `VITE_API_URL` | Include your Cloudflare Pages / frontend origin in `ALLOWED_ORIGINS` |
+| `db:push` fails database does not exist | Target DB not created yet | Run `CREATE DATABASE nss_rscoe;` in PostgreSQL |
+| Uploaded files disappear on Render restart | Local `/uploads` used in prod | Configure Cloudflare R2 env vars (`R2_*`) |
+| Render free tier cold start (20–40s) | Service slept after 15m inactivity | Ping `/api/health` every 14 minutes with UptimeRobot or cron-job.org |
+| WebSocket/Socket.IO not working | Wrong `CLIENT_URL` or proxy WS config | Ensure `CLIENT_URL` matches frontend origin |
 
 ### View Logs
 
 ```bash
-# App Service
-# Azure Portal -> App Service -> Monitoring -> Log stream
-
-# Container Apps
-az containerapp logs show --name nss-app --resource-group nss-rg --follow
+# Render
+# Render Dashboard -> Web Service -> Logs
 
 # Docker local
-docker logs -f nss_server
+docker compose logs -f app
 ```
 
 ---
 
-## 19. Developer Workflow Conventions
+## 18. Developer Workflow Conventions
 
 ### Adding a New Feature (Full Stack)
 
@@ -865,7 +670,7 @@ Always invalidate ALL related keys after a mutation. Example: approving a regist
 
 **Cron Job**: Runs daily at 8:00 AM when server starts. Finds meetings scheduled for tomorrow. Sends in-app Socket.IO notifications and Resend emails to all relevant volunteers.
 
-**Socket.IO**: Initialized on the same port as the HTTP server (5000). No extra port needed. Delivers real-time notifications.
+**Socket.IO**: Initialized on the same port as the HTTP server (`5000` in split dev, `3000` default). No extra port needed. Delivers real-time notifications.
 
 **PWA**: Configured via `vite-plugin-pwa`. Volunteers can install it on Android/iOS. Manifest name: `NSS Dashboard`.
 

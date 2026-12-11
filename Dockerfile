@@ -1,43 +1,38 @@
-# Stage 1: Build the React Frontend
-FROM node:20-alpine AS frontend-builder
-WORKDIR /app/client
-COPY client/package*.json ./
-RUN npm ci
-COPY client/ ./
-RUN npm run build
+# Stage 1: Build Frontend + Backend via npm workspaces
+FROM node:20-alpine AS builder
+WORKDIR /app
 
-# Stage 2: Build the Node Backend
-FROM node:20-alpine AS backend-builder
-WORKDIR /app/server
-COPY server/package*.json ./
-RUN npm ci
-COPY server/ ./
-# We will use tsx in production for simplicity, but pre-building is better.
-# For this setup, we just copy the typescript files since tsx is in package.json
+COPY package*.json ./
+COPY client/package*.json ./client/
+COPY server/package*.json ./server/
+RUN npm install
 
-# Stage 3: Production Image
+COPY client/ ./client/
+COPY server/ ./server/
+RUN npm run build --workspace=client && npm run build --workspace=server
+
+# Stage 2: Production Image
 FROM node:20-alpine
 WORKDIR /app
 
-# Copy the built frontend
-COPY --from=frontend-builder /app/client/dist ./client/dist
+COPY package*.json ./
+COPY client/package*.json ./client/
+COPY server/package*.json ./server/
+RUN npm install --omit=dev
 
-# Copy the backend
-WORKDIR /app/server
-COPY --from=backend-builder /app/server ./
+COPY --from=builder /app/client/dist ./client/dist
+COPY --from=builder /app/server/dist ./server/dist
+COPY --from=builder /app/server/src ./server/src
+COPY --from=builder /app/server/drizzle ./server/drizzle
+COPY --from=builder /app/server/drizzle.config.ts ./server/drizzle.config.ts
 
-# Create uploads directory
-RUN mkdir -p /app/uploads && chown node:node /app/uploads
+RUN mkdir -p /app/server/uploads && chown -R node:node /app/server/uploads
 
-# Expose the API and Frontend Port
-EXPOSE 8080
+EXPOSE 3000
 
-# Environment variables for production
 ENV NODE_ENV=production
-ENV PORT=8080
+ENV PORT=3000
 
-# Run as non-root user
 USER node
 
-# Start the server
-CMD ["npm", "run", "start"]
+CMD ["npm", "run", "start:prod", "--workspace=server"]

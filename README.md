@@ -8,7 +8,7 @@ A full-stack, production-grade web application for the **National Service Scheme
 > **Extensive Documentation Available:**
 >
 > - 📖 **[Developer Handbook](HANDBOOK.md)**: Detailed breakdown of the architecture, security posture, database schema, and workflows.
-> - ☁️ **[Azure Deployment Guide](AZURE_DEPLOYMENT_GUIDE.md)**: Complete step-by-step instructions for deploying to Microsoft Azure (App Service, Static Web Apps, and Container Apps) with automated CI/CD.
+> - 🚀 **[Free Production Deployment Guide](DEPLOYMENT_FREE.md)**: ₹0/month setup using Cloudflare Pages, Render Free Web Service, Neon/Supabase PostgreSQL, and Cloudflare R2.
 
 ---
 
@@ -20,7 +20,7 @@ A full-stack, production-grade web application for the **National Service Scheme
 4. [API Reference](#-api-reference)
 5. [Local Development Setup](#-local-development-setup)
 6. [Environment Variables Reference](#-environment-variables-reference)
-7. [Database Setup (MS SQL Server)](#-database-setup-ms-sql-server)
+7. [Database Setup (PostgreSQL)](#-database-setup-postgresql)
 8. [Running & Testing](#-running--testing)
 9. [Production Deployment](#-production-deployment)
 10. [Project Structure](#-project-structure)
@@ -54,16 +54,16 @@ A full-stack, production-grade web application for the **National Service Scheme
 |---|---|
 | Runtime | Node.js v20+ |
 | Framework | Express 5 + TypeScript |
-| Database | **Microsoft SQL Server 2019/2022** |
-| ORM | Drizzle ORM (`drizzle-orm/mssql-core`) |
+| Database | **PostgreSQL** (Neon / Supabase / Local) + In-memory preview fallback |
+| ORM | Drizzle ORM (`drizzle-orm/pg-core`) |
 | Auth | JWT (`jsonwebtoken`) + bcryptjs |
 | Validation | Zod 4 |
 | Email | Resend + Nodemailer (Gmail fallback) |
-| File Uploads | Multer (local disk storage) |
+| File Uploads | Multer → Cloudflare R2 (`@aws-sdk/client-s3`) or local disk |
 | Real-time | Socket.io |
 | Background Jobs | node-cron |
 | Security | Helmet + express-rate-limit |
-| Scaling & Caching | Redis (`ioredis` + `rate-limit-redis`) |
+| Scaling & Caching | Redis (`ioredis` + `rate-limit-redis`, optional) |
 | Testing | Vitest + Supertest |
 
 ---
@@ -74,7 +74,7 @@ A full-stack, production-grade web application for the **National Service Scheme
 
 ```mermaid
 graph TD
-    subgraph Client ["React Frontend (Vite, port 5173)"]
+    subgraph Client ["React Frontend (Vite, port 3000)"]
         UI[Admin / Volunteer / Public UI]
         Zustand[Zustand State Stores]
         ReactRouter[React Router v7]
@@ -91,7 +91,7 @@ graph TD
         Routes["19 Route Modules"]
         Controllers["Controllers (Request/Response)"]
         Services["Services (Business Logic)"]
-        DrizzleORM["Drizzle ORM (mssql-core)"]
+        DrizzleORM["Drizzle ORM (pg-core)"]
         SocketServer["Socket.io Server"]
         CronJobs["node-cron Jobs"]
         EmailService["Email Service (Resend / Nodemailer)"]
@@ -106,19 +106,19 @@ graph TD
         CronJobs --> Services
     end
 
-    subgraph Shared State ["Redis Cache (port 6379)"]
-        Redis[(Azure Cache for Redis)]
+    subgraph Shared State ["Redis Cache (Optional, port 6379)"]
+        Redis[(Redis)]
         Middleware -. "Rate Limits" .-> Redis
         SocketServer -. "Pub/Sub Adapter" .-> Redis
     end
 
-    subgraph Database ["MS SQL Server (port 1433)"]
-        MSSQL[(nss_db)]
-        DrizzleORM -- "TDS Protocol (Connection Pool)" --> MSSQL
+    subgraph Database ["PostgreSQL (port 5432)"]
+        PG[(nss_rscoe / Neon)]
+        DrizzleORM -- "node-postgres Pool" --> PG
     end
 
-    subgraph Storage ["Blob Storage / Local Disk"]
-        Uploads["Azure Blob Storage / Local /uploads"]
+    subgraph Storage ["Cloudflare R2 / Local Disk"]
+        Uploads["Cloudflare R2 Bucket / Local /uploads"]
         Services --> Uploads
     end
 ```
@@ -130,14 +130,14 @@ Browser → Axios → Express (Helmet → CORS → RateLimit)
   → JWT Middleware (auth guard)
     → Router → Controller
       → Service (business logic + DB query via Drizzle)
-        → MS SQL Server → Response
+        → PostgreSQL (or In-Memory Preview DB) → Response
 ```
 
 ---
 
 ## 🗄️ Database Schema
 
-The database is built on **MS SQL Server** and managed by **Drizzle ORM**. Since MS SQL has no native `ENUM` type, all enums are enforced as `NVARCHAR` columns with `CHECK` constraints at the database level AND `as const` arrays at the TypeScript level for compile-time safety.
+The database is built on **PostgreSQL** and managed by **Drizzle ORM** (`drizzle-orm/pg-core`). Enum values are enforced with `CHECK` constraints at the database level AND `as const` arrays at the TypeScript level for compile-time safety without `ALTER TYPE` migration locks.
 
 ### Tables Overview
 
@@ -254,10 +254,9 @@ The backend exposes **19 route modules** all mounted under `/api`. The pattern i
 
 | Requirement | Minimum Version | Notes |
 |---|---|---|
-| **Node.js** | v20.x | v25 also works |
-| **npm** | v9+ | Comes with Node |
-| **MS SQL Server** | 2019 / 2022 | Express Edition is free |
-| **SQL Server Config Manager** | — | For enabling TCP/IP |
+| **Node.js** | v20.x | v20+ LTS recommended |
+| **npm** | v10+ | Bundled with Node (uses npm workspaces) |
+| **PostgreSQL** | 15+ *(optional)* | Leave `DATABASE_URL` blank to use the built-in in-memory DB |
 
 ---
 
@@ -266,147 +265,71 @@ The backend exposes **19 route modules** all mounted under `/api`. The pattern i
 ### `server/.env`
 
 ```env
-# ── Database (MS SQL Server) ──────────────────────────────────────────────────
-DB_SERVER=localhost                   # Hostname or IP. For named instances: localhost\SQLEXPRESS
-DB_DATABASE=nss_db                    # The target database name
-DB_USER=nss_app                       # SQL Server authentication username
-DB_PASSWORD=NssAdmin123!              # SQL Server authentication password
-DB_PORT=1433                          # Static port (must match SQL Server Config)
+# ── Database (PostgreSQL — leave blank for in-memory preview DB) ──────────────
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/nss_rscoe
+# DB_SSL=false                        # Auto-detected for localhost vs cloud hosts
+# DB_POOL_MAX=10
 
 # ── App ───────────────────────────────────────────────────────────────────────
-PORT=5000                             # Express server port
+PORT=5000                             # Express server port (default 3000 if unset)
 JWT_SECRET=your_very_long_secret_key  # Min 32 chars. Use a random string in production.
-NODE_ENV=development                  # 'production' to disable Drizzle verbose logs
+NODE_ENV=development
+DEFAULT_SEED_PASSWORD=changeme
 
-# ── Email (choose one) ────────────────────────────────────────────────────────
-RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxx  # Resend.com API key (recommended)
-GMAIL_USER=you@gmail.com              # Gmail fallback
-GMAIL_APP_PASSWORD=xxxx xxxx xxxx     # Gmail App Password (not your account password)
+# ── Frontend URL & CORS ───────────────────────────────────────────────────────
+CLIENT_URL=http://localhost:3000      # Used for Socket.IO CORS and email links
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5000
 
-# ── Frontend URL ──────────────────────────────────────────────────────────────
-CLIENT_URL=http://localhost:5173       # Used for CORS and email links
+# ── Object Storage (Cloudflare R2 — optional in dev, uses local /uploads) ─────
+# R2_ACCOUNT_ID=
+# R2_ACCESS_KEY_ID=
+# R2_SECRET_ACCESS_KEY=
+# R2_BUCKET_NAME=nss-uploads
+# R2_PUBLIC_URL=https://pub-xxxxxxxxxxxx.r2.dev
+
+# ── Email (optional in dev — logs to console if omitted) ──────────────────────
+# RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxx
+# EMAIL_FROM=nssrscoe073@gmail.com
+# GMAIL_USER=you@gmail.com
+# GMAIL_APP_PASSWORD=xxxx xxxx xxxx
 ```
 
 ### `client/.env`
 
 ```env
-VITE_API_URL=http://localhost:5000/api   # Points to the backend
+VITE_API_URL=http://localhost:5000/api   # Omit for same-origin (/api) when served by Express
 ```
 
 > ⚠️ Never commit `.env` files. Both are already listed in `.gitignore`.
 
 ---
 
-## 🗄️ Database Setup (MS SQL Server)
+## 🗄️ Database Setup (PostgreSQL)
 
-This section is the most critical part. Follow every step precisely.
+### Option A — Zero-Config In-Memory Preview
+Leave `DATABASE_URL` unset in `server/.env`. On startup, `server/src/db/index.ts` automatically runs the persistent in-memory database (`mockDb.ts`) with seeded admin accounts.
 
-### Step 1 — Install MS SQL Server
+### Option B — Local PostgreSQL
 
-Download the **Developer** or **Express** edition (free) from Microsoft:
-
-- <https://www.microsoft.com/en-us/sql-server/sql-server-downloads>
-
-During installation, choose **"New SQL Server stand-alone installation"** and use the default **SQLEXPRESS** instance name.
-
-Also install **SQL Server Management Studio (SSMS)**:
-
-- <https://learn.microsoft.com/en-us/sql/ssms/download-sql-server-management-studio-ssms>
-
-### Step 2 — Enable SQL Server Authentication Mode
-
-By default, SQL Server only allows Windows Authentication. Node.js requires SQL Server Authentication.
-
-1. Open **SSMS** and connect to `localhost\SQLEXPRESS` using Windows Authentication.
-2. Right-click the server root → **Properties** → **Security** tab.
-3. Under "Server authentication", select **"SQL Server and Windows Authentication mode"**.
-4. Click **OK** and **restart the SQL Server service**.
-
-### Step 3 — Enable TCP/IP on Port 1433
-
-The Node.js `mssql` driver connects over TCP. Named instances use dynamic ports by default, which breaks connectivity.
-
-1. Open **SQL Server Configuration Manager** (search in Start Menu).
-2. Expand **SQL Server Network Configuration** → Click **Protocols for SQLEXPRESS**.
-3. Right-click **TCP/IP** → **Enable**.
-4. Right-click **TCP/IP** → **Properties** → go to the **IP Addresses** tab.
-5. Scroll to the **IPAll** section at the bottom:
-   - Set **TCP Dynamic Ports** to blank (delete any value).
-   - Set **TCP Port** to `1433`.
-6. Click **OK**.
-7. Go to **SQL Server Services** → Right-click **SQL Server (SQLEXPRESS)** → **Restart**.
-
-### Step 4 — Create the Database & Application User
-
-Open a **New Query** in SSMS and run the following SQL:
-
-```sql
--- 1. Create the database
-CREATE DATABASE nss_db;
-GO
-
--- 2. Switch to it
-USE nss_db;
-GO
-
--- 3. Create a SQL login (server-level)
-CREATE LOGIN nss_app WITH PASSWORD = 'NssAdmin123!';
-GO
-
--- 4. Create a user in this database mapped to that login
-CREATE USER nss_app FOR LOGIN nss_app;
-GO
-
--- 5. Grant db_owner so Drizzle can push schema (create/alter tables)
-ALTER ROLE db_owner ADD MEMBER nss_app;
-GO
-```
-
-> 💡 **Production Note**: For production, grant only the minimum permissions needed (`db_datareader`, `db_datawriter`, `db_ddladmin`) instead of `db_owner`.
-
-### Step 5 — Push the Drizzle Schema
-
-This command reads `server/src/db/schema.ts` and executes all `CREATE TABLE` statements against your database.
-
-```bash
-cd server
-npm install
-npm run db:push
-```
-
-You should see output like:
-
-```text
-✓ Table `admins` created
-✓ Table `academic_years` created
-✓ Table `volunteers` created
-... (all 18+ tables)
-```
-
-### Step 6 — Seed Initial Data
-
-This populates the `core_team_roles` master data, a default `site_settings` record, and the **Superadmin** account.
-
-```bash
-npm run db:seed:all
-```
-
-Output should confirm:
-
-```text
-✅ Core team roles seeded
-✅ Site settings seeded  
-✅ Superadmin account created
-```
-
-### Step 7 — Verify Connection
-
-```bash
-# Optionally, open Drizzle Studio (a browser-based DB viewer)
-npm run db:studio
-```
-
-This opens a visual table browser at `https://local.drizzle.studio`.
+1. Create the database in PostgreSQL (via `psql` or pgAdmin):
+   ```sql
+   CREATE DATABASE nss_rscoe;
+   ```
+2. Set `DATABASE_URL` in `server/.env` (e.g. `postgresql://postgres:postgres@localhost:5432/nss_rscoe`).
+3. Install workspace dependencies and push the schema + seed data from the repo root:
+   ```bash
+   npm install
+   npm run db:setup --workspace=server
+   ```
+   Or separately:
+   ```bash
+   npm run db:push --workspace=server
+   npm run db:seed:all --workspace=server
+   ```
+4. Optionally browse your tables with Drizzle Studio:
+   ```bash
+   npm run db:studio --workspace=server
+   ```
 
 ---
 
@@ -414,189 +337,64 @@ This opens a visual table browser at `https://local.drizzle.studio`.
 
 ### Development
 
-Run each in a **separate terminal**:
+**Single-port mode (from repo root):**
+```bash
+npm run dev                  # Builds client/dist if missing, runs server with Express serving UI + API
+```
 
+**Hot-reload split mode (two terminals):**
 ```bash
 # Terminal 1 — Backend
-cd server
-npm run dev      # tsx watch src/index.ts → http://localhost:5000
+npm run dev --workspace=server   # tsx watch src/index.ts → http://localhost:5000
 
 # Terminal 2 — Frontend
-cd client
-npm run dev      # Vite dev server → http://localhost:5173
+npm run dev --workspace=client   # Vite dev server → http://localhost:3000
 ```
 
-### Backend Unit Tests
+### Tests
 
 ```bash
-cd server
-npm test         # Vitest (one-shot)
-npm run test:watch  # Vitest in watch mode
-```
-
-### Frontend E2E Tests
-
-```bash
-cd client
-npm run test:e2e    # Playwright end-to-end tests
+npm run test --workspace=server             # Backend Vitest unit/API tests
+npm run test --workspace=client -- --run    # Frontend Vitest unit tests
+npm run test:e2e --workspace=client         # Playwright end-to-end tests
 ```
 
 ### Useful npm Scripts
 
-| Command | Location | Action |
+| Command | Scope | Action |
 |---|---|---|
-| `npm run db:push` | `server/` | Push Drizzle schema to DB (create/alter tables) |
-| `npm run db:generate` | `server/` | Generate SQL migration files |
-| `npm run db:migrate` | `server/` | Run pending migration files |
-| `npm run db:studio` | `server/` | Open Drizzle Studio visual DB browser |
-| `npm run db:seed:all` | `server/` | Seed roles, settings, and superadmin |
-| `npm run build` | `server/` | Compile TypeScript → `dist/` |
-| `npm run start` | `server/` | Run compiled JS (`node dist/index.js`) |
-| `npm run build` | `client/` | Vite production build → `dist/` |
-| `npm run preview` | `client/` | Serve the production build locally |
+| `npm run dev` | root | Ensure `client/dist` exists & run server |
+| `npm run build` | root | Build both `client` and `server` |
+| `npm run db:push --workspace=server` | `server/` | Push Drizzle schema to PostgreSQL |
+| `npm run db:setup --workspace=server` | `server/` | Push schema (`--force`) and seed DB |
+| `npm run db:seed:all --workspace=server` | `server/` | Seed admins, roles, settings, and `2025-26` AY |
+| `npm run db:studio --workspace=server` | `server/` | Open Drizzle Studio visual DB browser |
 
 ---
 
 ## 🚀 Production Deployment
 
 > [!TIP]
-> **Deploying to Microsoft Azure?**
-> We have a comprehensive, step-by-step guide specifically for Azure. Please refer to the **[Azure Deployment Guide](AZURE_DEPLOYMENT_GUIDE.md)** which covers Azure App Service, Static Web Apps, Container Apps, and CI/CD via GitHub Actions.
+> **Deploying for ₹0/month?**
+> Follow **[DEPLOYMENT_FREE.md](DEPLOYMENT_FREE.md)** for the full free-tier production guide using **Cloudflare Pages** (frontend), **Render Free Web Service** (backend via `render.yaml`), **Neon / Supabase** (PostgreSQL), and **Cloudflare R2** (object storage).
 
-### 1. Database — Recommended Options
+### Summary of Free Production Stack
 
-| Option | Pros | Cons |
+| Layer | Provider | Free Tier |
 |---|---|---|
-| **Azure SQL Database** | Fully managed, auto-backups, MS native | Costs money |
-| **Amazon RDS for SQL Server** | Managed, VPC integration | Costs money |
-| **Self-hosted VPS** (Windows Server + MSSQL) | Full control | You manage patching & backups |
+| Frontend (React PWA) | Cloudflare Pages | Unlimited bandwidth, global edge |
+| Backend API + Socket.IO | Render (`render.yaml`) | 750 hrs/month |
+| PostgreSQL Database | Neon (or Supabase) | 1 GB / 500 MB free |
+| Media Uploads (Images/PDFs) | Cloudflare R2 | 10 GB storage, ₹0 egress |
+| Videos & Reels | YouTube / Instagram Embeds | ₹0 storage |
 
-For production, update `drizzle.config.ts` to disable `trustServerCertificate`:
-
-```typescript
-options: {
-  trustServerCertificate: false,  // ← enforce TLS in production
-  encrypt: true,
-}
-```
-
-### 2. Backend — VPS with PM2
+### Dockerized Local / Self-Hosted Deployment
 
 ```bash
-# 1. Clone repo on your server
-git clone https://github.com/yourorg/nss-website.git
-cd nss-website/server
-
-# 2. Install dependencies
-npm install
-
-# 3. Create production .env
-cp .env.example .env
-nano .env  # fill in production values
-
-# 4. Push schema to production DB
-npm run db:push
-
-# 5. Seed initial data (first time only)
-npm run db:seed:all
-
-# 6. Compile TypeScript
-npm run build
-
-# 7. Install PM2 globally
-npm install -g pm2
-
-# 8. Start the server
-pm2 start dist/index.js --name "nss-backend"
-
-# 9. Save PM2 config and enable auto-restart on server reboot
-pm2 save
-pm2 startup
+docker compose up --build -d
 ```
 
-#### Nginx Reverse Proxy for the Backend
-
-```nginx
-server {
-    listen 80;
-    server_name api.nssjspm.com;
-
-    location / {
-        proxy_pass http://localhost:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';   # Required for Socket.io
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_cache_bypass $http_upgrade;
-    }
-}
-```
-
-After setting up Nginx, secure with SSL:
-
-```bash
-sudo apt install certbot python3-certbot-nginx
-sudo certbot --nginx -d api.nssjspm.com
-```
-
-### 3. Frontend — Static Hosting
-
-#### Option A: Vercel / Netlify (Recommended — Free Tier)
-
-1. Connect your GitHub repository to [Vercel](https://vercel.com) or [Netlify](https://netlify.com).
-2. Set the **Root Directory** to `client`.
-3. **Build Command**: `npm run build`
-4. **Output Directory**: `dist`
-5. Add environment variable: `VITE_API_URL=https://api.nssjspm.com/api`
-
-#### Option B: VPS / Nginx Static File Server
-
-```bash
-# Build locally
-cd client
-VITE_API_URL=https://api.nssjspm.com/api npm run build
-
-# Copy dist/ to your server
-scp -r dist/* user@yourserver:/var/www/html/nss
-```
-
-Nginx config for the React SPA (must redirect all routes to `index.html`):
-
-```nginx
-server {
-    listen 80;
-    server_name nssjspm.com www.nssjspm.com;
-
-    root /var/www/html/nss;
-    index index.html;
-
-    # Enable gzip compression
-    gzip on;
-    gzip_types text/plain text/css application/json application/javascript text/xml;
-
-    # Cache static assets aggressively
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff2)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-    }
-
-    # React Router — always fall back to index.html
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-}
-```
-
-#### Option C: Dockerized Deployment
-
-```bash
-# From the project root
-docker-compose up --build -d
-```
-
-The `docker-compose.yml` orchestrates all services together.
+See [docker-compose.yml](docker-compose.yml) (includes a `postgres:16-alpine` service and `app` container on port `3000`).
 
 ---
 
@@ -633,7 +431,9 @@ nssrscoe/
 │   ├── uploads/                     # Multer file upload storage (gitignored)
 │   └── src/
 │       ├── db/
-│       │   ├── index.ts             # Drizzle client initialization (mssql connection)
+│       │   ├── index.ts             # Drizzle client initialization (PostgreSQL / mockDb fallback)
+│       │   ├── mockDb.ts            # Persistent in-memory fallback DB
+│       │   ├── pgErrors.ts          # PostgreSQL error-code helpers
 │       │   └── schema.ts            # Complete DB schema — single source of truth
 │       ├── controllers/             # Express request handlers (thin layer)
 │       ├── services/                # Business logic & DB queries
@@ -642,6 +442,7 @@ nssrscoe/
 │       │   ├── attendanceService.ts # Bulk attendance upsert + report generation
 │       │   ├── coreTeamService.ts   # Role assignment with uniqueness enforcement
 │       │   ├── specialCampService.ts # Camp management + participant snapshotting
+│       │   ├── storageService.ts    # Cloudflare R2 S3-compatible object storage wrapper
 │       │   ├── emailService.ts      # Resend/Nodemailer wrappers
 │       │   ├── socketService.ts     # Socket.io initialization & room management
 │       │   ├── cronService.ts       # Scheduled background jobs
@@ -655,8 +456,7 @@ nssrscoe/
 │       │   ├── errors.ts            # Custom typed error classes
 │       │   └── schemas/             # Zod validation schemas per domain
 │       └── scripts/
-│           ├── seedAll.ts           # Master seed script
-│           └── seedCoreTeamRoles.ts # Core team role seeder
+│           └── seedAll.ts           # Master seed script
 │
 ├── docker-compose.yml               # Container orchestration
 └── .github/                         # CI/CD workflows
@@ -686,9 +486,9 @@ Three tiers:
 - **Admin (Core Team)** — Manages volunteers, events, attendance within the current AY.
 - **Volunteer** — Self-service only (view own profile, update password, view notifications).
 
-### Drizzle ORM on MS SQL
+### Drizzle ORM on PostgreSQL
 
-MS SQL has no `ENUM` type. All enumerated values use `NVARCHAR` + `CHECK` constraints at the DB level, backed by `as const` TypeScript arrays for type safety. The `drizzle-orm/mssql-core` dialect is used — **never mix with `drizzle-orm/pg-core`**.
+Schema tables are defined with `drizzle-orm/pg-core`. Enumerated columns use `VARCHAR` + `CHECK` constraints at the DB level, backed by `as const` TypeScript arrays for type safety and lock-free schema updates.
 
 ### Audit Logging
 
@@ -698,10 +498,12 @@ Every significant admin action (creating volunteers, locking AYs, approving regi
 
 ## 🔑 Default Credentials
 
-After running `npm run db:seed:all`:
+After running `npm run db:seed:all --workspace=server`:
 
 | Role | Username | Password |
 |---|---|---|
-| Superadmin | `admin@nss.com` | `Admin@123` |
+| Superadmin | `bhagyeshgmagar007@gmail.com` | `DEFAULT_SEED_PASSWORD` (`changeme` by default) |
+| Admin | `nsspo@email.com` | `DEFAULT_SEED_PASSWORD` (`changeme` by default) |
+| Admin | `website@email.com` | `DEFAULT_SEED_PASSWORD` (`changeme` by default) |
 
 > ⚠️ Change these credentials immediately after first login in any environment that is not purely local.
