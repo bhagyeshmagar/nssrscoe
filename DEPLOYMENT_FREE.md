@@ -1,37 +1,37 @@
-# ₹0 Free Production Deployment Guide (PostgreSQL + Cloudflare R2)
+# ₹0 Free Production Deployment Guide (Neon PostgreSQL + Neon Object Storage)
 
-This architecture runs the NSS RSCOE web application at **₹0/month** with **~11 GB of free storage** and low latency across India:
+This architecture runs the NSS RSCOE web application at **₹0/month** with **no credit card required** and low latency across India:
 
 | Layer | Provider (Free Tier) | Region | Free Allowance |
 | --- | --- | --- | --- |
-| **Frontend (React PWA)** | Cloudflare Pages | Global CDN (Mumbai, Pune, Delhi, Chennai edge) | Unlimited bandwidth & requests |
+| **Frontend (React PWA)** | Cloudflare Pages | Global CDN (Mumbai, Pune, Delhi, Chennai edge) | Unlimited bandwidth & requests (no card required) |
 | **Backend API + Socket.IO** | Render Free Web Service | Singapore | 750 hrs/month (auto-deploys from GitHub) |
 | **PostgreSQL Database** | Neon Free *(or Supabase Mumbai)* | Singapore *(or Mumbai)* | **1 GB** PG storage (Neon) / 500 MB (Supabase) |
-| **Images & PDFs** | Cloudflare R2 | Automatic / APAC | **10 GB** storage + **0 egress fees** |
-| **Videos & Reels** | YouTube & Instagram Direct Embed | Platform CDNs | **Unlimited / ₹0** (0 bytes stored on R2) |
+| **Images & PDFs** | Neon Object Storage *(or Cloudflare R2)* | Singapore *(APAC)* | **5 GB** Neon storage (no card) / **10 GB** R2 (card required) |
+| **Videos & Reels** | YouTube & Instagram Direct Embed | Platform CDNs | **Unlimited / ₹0** (0 bytes stored) |
 
 ---
 
 ## Step 1: Create Your Free PostgreSQL Database (Neon)
 
-1. Sign up at [neon.tech](https://neon.tech) and create a new project.
-2. Select **Region: AWS Asia Pacific (Singapore)** for the lowest latency to Render Singapore and India.
-3. Copy the **Pooled Connection String** (it looks like `postgresql://user:pass@ep-xxxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`).
+1. Sign up at [neon.tech](https://neon.tech) and create a new project *(or run `neon init` + `neon deploy` in the project root)*.
+2. Select **Region: AWS Asia Pacific (Singapore)** (`aws-ap-southeast-1`) for the lowest latency to Render Singapore and India.
+3. Copy both connection strings:
+   - **`DATABASE_URL`** (Pooled): `postgresql://user:pass@ep-xxxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`
+   - **`DATABASE_URL_UNPOOLED`** (Direct): `postgresql://user:pass@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require` (used by Drizzle Kit schema push)
    - *Alternative (lowest India DB latency):* Create a free project on [supabase.com](https://supabase.com) in **South Asia (Mumbai)** and copy its **Session Pooler** `DATABASE_URL` (`port 5432`). No code changes are required—only `DATABASE_URL` changes.
 
 ---
 
-## Step 2: Create Your Free 10 GB Media Bucket (Cloudflare R2)
+## Step 2: Set Up Object Storage (Neon Object Storage — No Card Required)
 
-1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com) → **R2 Object Storage** → **Create bucket**.
-2. Name the bucket `nss-uploads` and choose **Location: Asia-Pacific (APAC)**.
-3. Enable public read access:
-   - Open the bucket → **Settings** → **Public Access** → enable **R2.dev subdomain** (or attach a custom domain like `cdn.yourdomain.org`).
-   - Copy the public URL (e.g., `https://pub-xxxxxxxxxxxx.r2.dev`). This is your `R2_PUBLIC_URL`.
-4. Create API credentials:
-   - Go to **R2** → **Manage R2 API Tokens** → **Create API token**.
-   - Grant **Object Read & Write** permission scoped to the `nss-uploads` bucket.
-   - Save the **Account ID** (`R2_ACCOUNT_ID`), **Access Key ID** (`R2_ACCESS_KEY_ID`), and **Secret Access Key** (`R2_SECRET_ACCESS_KEY`).
+The `uploads` bucket declared in `neon.ts` is provisioned automatically when running `neon deploy`:
+
+1. Provision Neon Postgres + Object Storage from the project root:
+   - `neon init` (with `--services postgres,object-storage`) and `neon deploy`
+   - This populates `.env.local` with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`.
+2. Uploaded files are stored in the private `uploads` bucket and streamed by the backend via `/uploads/:filename` with immutable cache headers.
+   - *Optional alternative (Cloudflare R2, 10 GB free):* If you prefer Cloudflare R2 and have a payment method on file, create an `nss-uploads` bucket in **R2 Object Storage**, enable its `r2.dev` public URL, and set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_URL` on Render instead of `AWS_*`.
 
 ---
 
@@ -40,16 +40,17 @@ This architecture runs the NSS RSCOE web application at **₹0/month** with **~1
 1. Push this repository to GitHub.
 2. Open [dashboard.render.com](https://dashboard.render.com) → **New** → **Blueprint** and connect your GitHub repository.
 3. Render automatically detects `render.yaml` (`region: singapore`, `plan: free`, `healthCheckPath: /api/health`).
-4. Fill in the prompted environment variables:
-   - `DATABASE_URL`: your Neon (or Supabase) PostgreSQL connection string
+4. Fill in the prompted environment variables from your local `.env.local`:
+   - `DATABASE_URL`: your Neon pooled connection string
+   - `DATABASE_URL_UNPOOLED`: your Neon direct connection string
    - `DEFAULT_SEED_PASSWORD`: a strong initial password for the seeded admin accounts (change immediately after first login)
-   - `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_URL`: from Step 2
-   - `ALLOWED_ORIGINS` and `CLIENT_URL`: set to your Cloudflare Pages URL after Step 4 (e.g., `https://nss-rscoe.pages.dev`)
-   - *(Optional)* `EMAIL_FROM` and `RESEND_API_KEY` (Resend free tier: 3,000 emails/month)
-5. Deploy! On startup, `start:prod` automatically pushes the PostgreSQL schema (`drizzle-kit push --force`), runs the idempotent seed script (`seedAll.ts`) to create initial admin accounts, roles, and the `2025-26` academic year, and boots the server.
+   - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`: from `.env.local` (`AWS_REGION=ap-southeast-1` and `NEON_STORAGE_BUCKET=uploads` are prefilled by `render.yaml`)
+   - `ALLOWED_ORIGINS` and `CLIENT_URL`: temporarily set to a placeholder or update to your Cloudflare Pages URL right after Step 4 (e.g., `https://nss-rscoe.pages.dev`)
+   - *(Optional)* `EMAIL_FROM` and `RESEND_API_KEY` (Resend free tier: 3,000 emails/month; leave blank if setting up email later)
+5. Deploy! On startup, `start:prod` automatically pushes the PostgreSQL schema (`drizzle-kit push --force`), runs the idempotent seed script (`seedAll.ts`) to create initial admin accounts, roles, and the active academic year, and boots the server.
 6. Verify deployment by opening `https://<your-render-service>.onrender.com/api/health` — it should return:
    ```json
-   { "status": "ok", "database": "postgres", "storage": "r2", "uptime": 12 }
+   { "status": "ok", "database": "postgres", "storage": "neon", "uptime": 12 }
    ```
 
 ---

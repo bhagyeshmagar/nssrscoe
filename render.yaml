@@ -4,7 +4,7 @@ services:
     runtime: node
     region: singapore
     plan: free
-    buildCommand: npm ci && npm run build --workspace=server
+    buildCommand: npm ci --include=dev && npm run build --workspace=server
     startCommand: npm run start:prod --workspace=server
     healthCheckPath: /api/health
     autoDeploy: true
@@ -17,6 +17,8 @@ services:
         value: "10"
       - key: DATABASE_URL
         sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: DEFAULT_SEED_PASSWORD
@@ -25,16 +27,16 @@ services:
         sync: false
       - key: CLIENT_URL
         sync: false
-      - key: R2_ACCOUNT_ID
+      - key: AWS_ACCESS_KEY_ID
         sync: false
-      - key: R2_ACCESS_KEY_ID
+      - key: AWS_SECRET_ACCESS_KEY
         sync: false
-      - key: R2_SECRET_ACCESS_KEY
+      - key: AWS_ENDPOINT_URL_S3
         sync: false
-      - key: R2_BUCKET_NAME
-        value: nss-uploads
-      - key: R2_PUBLIC_URL
-        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1
+      - key: NEON_STORAGE_BUCKET
+        value: uploads
       - key: EMAIL_FROM
         sync: false
       - key: RESEND_API_KEY
