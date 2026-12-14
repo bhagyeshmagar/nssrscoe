@@ -243,6 +243,7 @@ export const getVolunteerById = async (id: number) => {
                 SELECT 1
                 FROM ${coreTeamAssignments}
                 WHERE ${coreTeamAssignments.volunteerId} = ${volunteers.id}
+                  AND ${coreTeamAssignments.academicYearId} = ${volunteers.academicYearId}
             )`.as('is_core_team'),
         })
         .from(volunteers)

@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../db';
-import { academicYears, coreTeamAssignments, coreTeamRoles } from '../db/schema';
+import { academicYears, coreTeamAssignments, coreTeamRoles, volunteers } from '../db/schema';
 import { eq, and } from 'drizzle-orm';
-import { UnauthorizedError } from '../lib/errors';
+import { ForbiddenError, UnauthorizedError } from '../lib/errors';
 import { AuthRequest } from './auth';
 
 import { Department } from '../lib/db-constants';
@@ -20,17 +20,38 @@ export interface CoreTeamAuthRequest extends AuthRequest {
 export const requireCoreTeamRole = async (req: Request, res: Response, next: NextFunction) => {
     try {
         const authReq = req as CoreTeamAuthRequest;
-        if (!authReq.user || authReq.user.role !== 'volunteer') {
+        if (!authReq.user) {
             throw new UnauthorizedError('Authentication required');
         }
-
-        // Find current AY
-        const [currentAy] = await db.select().from(academicYears).where(eq(academicYears.isCurrent, true)).limit(1);
-        if (!currentAy) {
-            throw new UnauthorizedError('No active academic year found');
+        if (authReq.user.role !== 'volunteer') {
+            throw new ForbiddenError('Volunteer access required.');
         }
 
-        // Check if user is in core team for current AY
+        // Resolve the volunteer's own academic year and verify active/unlocked status
+        const [volRow] = await db
+            .select({
+                academicYearId: volunteers.academicYearId,
+                isActive: volunteers.isActive,
+                ayLocked: academicYears.isLocked,
+                ayArchived: academicYears.isArchived,
+            })
+            .from(volunteers)
+            .innerJoin(academicYears, eq(volunteers.academicYearId, academicYears.id))
+            .where(eq(volunteers.id, authReq.user.id))
+            .limit(1);
+
+        if (!volRow || !volRow.isActive) {
+            throw new ForbiddenError('Volunteer account no longer exists or is inactive.');
+        }
+        if (volRow.ayArchived) {
+            throw new ForbiddenError('Your academic year has been archived.');
+        }
+        if (volRow.ayLocked) {
+            throw new ForbiddenError('Your academic year is locked.');
+        }
+
+        // Check core team assignment in the volunteer's academic year (not strictly isCurrent,
+        // so unlocked prior-AY core teams continue working even after the next AY is opened)
         const [assignment] = await db.select({
             id: coreTeamAssignments.id,
             department: coreTeamAssignments.department,
@@ -42,12 +63,12 @@ export const requireCoreTeamRole = async (req: Request, res: Response, next: Nex
         .innerJoin(coreTeamRoles, eq(coreTeamAssignments.coreTeamRoleId, coreTeamRoles.id))
         .where(and(
             eq(coreTeamAssignments.volunteerId, authReq.user.id),
-            eq(coreTeamAssignments.academicYearId, currentAy.id)
+            eq(coreTeamAssignments.academicYearId, volRow.academicYearId)
         ))
         .limit(1);
 
         if (!assignment) {
-            throw new UnauthorizedError('Access denied. You are not assigned to the core team for the current academic year.');
+            throw new ForbiddenError('Access denied. You are not assigned to the core team for your academic year.');
         }
 
         let inferredDept = assignment.department as Department | undefined;
@@ -61,7 +82,7 @@ export const requireCoreTeamRole = async (req: Request, res: Response, next: Nex
             roleCode: assignment.roleCode,
             roleName: assignment.roleName,
             department: inferredDept,
-            academicYearId: currentAy.id
+            academicYearId: volRow.academicYearId
         };
 
         next();
